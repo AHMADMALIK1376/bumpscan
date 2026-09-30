@@ -1,13 +1,20 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { listDependencies } from "../src/core/dependencies.js";
 import { listPackageFolders } from "../src/core/workspaces.js";
+
+/** Folders made by a test, removed once it finishes. */
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 /** Builds a temporary project from a map of relative path → file contents. */
 async function project(files: Record<string, string>) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bumpscan-ws-"));
+  dirs.push(dir);
   for (const [relative, contents] of Object.entries(files)) {
     const file = path.join(dir, relative);
     await mkdir(path.dirname(file), { recursive: true });

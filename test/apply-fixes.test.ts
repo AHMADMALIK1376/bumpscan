@@ -1,12 +1,19 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { applyFixes } from "../src/core/apply-fixes.js";
 import type { Hit } from "../src/index.js";
 
+/** Folders made by a test, removed once it finishes. */
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 async function fileWith(text: string) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bumpscan-fix-"));
+  dirs.push(dir);
   const file = path.join(dir, "app.ts");
   await writeFile(file, text);
   return file;
