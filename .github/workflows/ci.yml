@@ -18,3 +18,35 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+      # The extension bundles the CLI from the root, so both need their dependencies.
+      - run: npm ci
+        working-directory: .
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # In the oldest VS Code the extension supports, then the newest.
+      - run: xvfb-run -a node test-vscode/run.cjs
+      - run: xvfb-run -a node test-vscode/run.cjs
+        env:
+          VSCODE_VERSION: stable
+      - run: npx vsce package --out bumpscan-vscode.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bumpscan-vscode
+          path: extension/bumpscan-vscode.vsix
