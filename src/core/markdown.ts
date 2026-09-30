@@ -44,15 +44,26 @@ function link(hit: Hit, cwd: string): string {
     .join(", ");
 }
 
+/**
+ * Table cells end at a `|` and rows at a line break, and types are full of both
+ * (`string | number`). GitHub reads `\|` as a plain pipe, even inside backticks.
+ */
+export function cell(text: string): string {
+  return text.replace(/\s*\r?\n\s*/g, " ").replaceAll("|", "\\|");
+}
+
 function rows(hits: Hit[], cwd: string): string {
   return hits
     .map((hit) => {
       const what = hit.change.path === "(package)" ? "whole project" : `\`${hit.change.path}\``;
       const fix = hit.change.fix ? ` ${hit.change.fix}` : "";
-      return `| ${what} | ${hit.change.message}${fix ? ` —${fix}` : ""} | ${link(hit, cwd) || "—"} |`;
+      const change = `${hit.change.message}${fix ? ` —${fix}` : ""}`;
+      return `| ${cell(what)} | ${cell(change)} | ${link(hit, cwd) || "—"} |`;
     })
     .join("\n");
 }
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** The pull request comment. */
 export function markdownReport(result: ScanResult, cwd: string = process.cwd()): string {
@@ -88,7 +99,7 @@ export function markdownReport(result: ScanResult, cwd: string = process.cwd()):
   }
 
   parts.push(
-    `<sub>${result.unusedChanges.length} other changes don't touch your code · ${result.filesScanned} files scanned · [bumpscan](https://github.com/AHMADMALIK1376/bumpscan)</sub>`,
+    `<sub>${plural(result.unusedChanges.length, "other change")} ${result.unusedChanges.length === 1 ? "doesn't" : "don't"} touch your code · ${plural(result.filesScanned, "file")} scanned · [bumpscan](https://github.com/AHMADMALIK1376/bumpscan)</sub>`,
   );
   return parts.join("\n");
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markdownReport, titleToTarget, titleToUpgrade } from "../src/core/markdown.js";
+import { cell, markdownReport, titleToTarget, titleToUpgrade } from "../src/core/markdown.js";
 import type { ScanResult } from "../src/index.js";
 
 describe("titleToUpgrade", () => {
@@ -90,5 +90,45 @@ describe("markdownReport", () => {
     );
     expect(text).toContain("<details>");
     expect(text).toContain("⚠️ Might break your code (1)");
+  });
+
+  it("keeps a union type inside its table cell", () => {
+    const text = markdownReport(
+      result({
+        hits: [
+          {
+            change: {
+              path: "AxiosRequestConfig.timeout",
+              kind: "changed",
+              severity: "maybe",
+              message: "type changed",
+              fix: "make sure your value still fits number | string",
+            },
+            usages: [{ path: "AxiosRequestConfig.timeout", file: "/repo/src/api.ts", line: 3, column: 1, code: "" }],
+          },
+        ],
+      }),
+      "/repo",
+    );
+    const row = text.split("\n").find((line) => line.includes("AxiosRequestConfig.timeout"))!;
+    // Three cells means four unescaped pipes.
+    expect(row.split(/(?<!\\)\|/).length - 1).toBe(4);
+    expect(row).toContain("number \\| string");
+    expect(row).toContain("`src/api.ts:3`");
+  });
+
+  it("puts a multi-line type on one row", () => {
+    expect(cell("{\n  a: string;\n}")).toBe("{ a: string; }");
+  });
+
+  it("counts one file and one change in the singular", () => {
+    const text = markdownReport(
+      result({
+        filesScanned: 1,
+        unusedChanges: [{ path: "x", kind: "added", severity: "safe", message: "new function" }],
+        hits: [{ change: { path: "a", kind: "removed", severity: "breaking", message: "was removed" }, usages: [] }],
+      }),
+    );
+    expect(text).toContain("1 other change doesn't touch your code · 1 file scanned");
   });
 });
