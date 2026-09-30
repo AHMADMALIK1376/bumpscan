@@ -137,19 +137,20 @@ async function scanEverything(options: CliOptions) {
       return;
     }
 
-    // Worst first, so the most urgent upgrade is at the top.
+    // Worst first, so the most urgent upgrade is at the top. A dependency that could not be
+    // checked has no versions, and must not be mistaken for one that is up to date.
+    const failed = scan.results.filter((r) => r.error);
     const upgradable = scan.results
-      .filter((r) => r.from !== r.to)
+      .filter((r) => !r.error && r.from !== r.to)
       .sort((a, b) => b.breaking - a.breaking || b.risky - a.risky);
     const width = Math.max(...scan.results.map((r) => r.name.length));
-    console.log(pc.bold(`\n🧨 ${scan.results.length} dependencies · ${scan.filesScanned} files scanned\n`));
+    const files = `${scan.filesScanned} file${scan.filesScanned === 1 ? "" : "s"}`;
+    console.log(pc.bold(`\n🧨 ${scan.results.length} dependencies · ${files} scanned\n`));
 
     for (const item of upgradable) {
       const name = item.name.padEnd(width);
       const versions = pc.dim(`${item.from} → ${item.to}`.padEnd(24));
-      if (item.error) {
-        console.log(`  ${name}  ${pc.dim("could not check")}  ${pc.dim(short(item.error, 50))}`);
-      } else if (item.breaking) {
+      if (item.breaking) {
         console.log(`  ${name}  ${versions}  ${pc.red(`❌ ${item.breaking} breaking`)}${item.risky ? pc.yellow(`  ⚠️ ${item.risky} risky`) : ""}`);
       } else if (item.risky) {
         console.log(`  ${name}  ${versions}  ${pc.yellow(`⚠️ ${item.risky} risky`)}`);
@@ -157,15 +158,19 @@ async function scanEverything(options: CliOptions) {
         console.log(`  ${name}  ${versions}  ${pc.green("✅ safe for your code")}`);
       }
     }
+    for (const item of failed) {
+      console.log(`  ${item.name.padEnd(width)}  ${pc.yellow("could not check")}  ${pc.dim(short(item.error, 60))}`);
+    }
 
-    const upToDate = scan.results.length - upgradable.length;
+    const upToDate = scan.results.length - upgradable.length - failed.length;
     if (upToDate) console.log(pc.dim(`\n  ${upToDate} already up to date`));
 
     const breaking = upgradable.filter((r) => r.breaking);
+    const unchecked = failed.length ? ` (${failed.length} could not be checked)` : "";
     console.log(
       breaking.length
         ? pc.dim(`\nRun ${pc.bold(`bumpscan ${breaking[0]!.name}@${breaking[0]!.to}`)} to see the lines that break.\n`)
-        : pc.green("\n✅ No breaking changes in the code you actually use.\n"),
+        : pc.green(`\n✅ No breaking changes in the code you actually use${unchecked}.\n`),
     );
 
     if (options.ci && breaking.length) process.exitCode = 1;
