@@ -4,93 +4,162 @@ import * as vscode from "vscode";
 import {
   dependencyItems,
   projectWideChanges,
+  shiftProblems,
   summarise,
   toProblems,
+  withoutBom,
+  type Problem,
   type ScanResult,
 } from "./report.js";
-import { scanAll, scanOne, type Runner } from "./run.js";
+import { Cancelled, scanAll, scanOne, type RunOptions } from "./run.js";
 
-let problems: vscode.DiagnosticCollection;
+let diagnostics: vscode.DiagnosticCollection;
 let output: vscode.OutputChannel;
 
-function settings() {
-  const config = vscode.workspace.getConfiguration("bumpscan");
-  return {
-    runner: config.get<Runner>("runner", "npx"),
-    includeRisky: config.get<boolean>("includeRisky", true),
-  };
+/** What is drawn in each file, keyed by URI. The one place marks and quick fixes are read from. */
+const drawn = new Map<string, Problem[]>();
+
+/** The folder a scan runs in: its package.json is the project being checked. */
+interface Project {
+  cwd: string;
+  label: string;
 }
 
-function workspaceFolder(): vscode.WorkspaceFolder | undefined {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders?.length) {
-    vscode.window.showErrorMessage("bumpscan: open a folder with a package.json first.");
+function includeRisky(): boolean {
+  return vscode.workspace.getConfiguration("bumpscan").get<boolean>("includeRisky", true);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function showFailure(error: unknown) {
+  const message = errorMessage(error);
+  output.appendLine(`  failed: ${message}`);
+  void vscode.window.showErrorMessage(`bumpscan failed: ${message.split("\n")[0]}`, "Details").then((choice) => {
+    if (choice === "Details") output.show(true);
+  });
+}
+
+/**
+ * Which project to scan. A package.json picked in the explorer wins (handy in a monorepo),
+ * then the folder holding the open file, then the only folder, and otherwise the user picks.
+ */
+async function pickProject(resource?: vscode.Uri): Promise<Project | undefined> {
+  if (resource?.scheme === "file") {
+    const cwd = path.basename(resource.fsPath) === "package.json" ? path.dirname(resource.fsPath) : resource.fsPath;
+    return { cwd, label: vscode.workspace.asRelativePath(cwd) || path.basename(cwd) };
+  }
+
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (!folders.length) {
+    void vscode.window.showErrorMessage("bumpscan: open a folder with a package.json first.");
     return undefined;
   }
-  return folders[0];
+  const active = vscode.window.activeTextEditor?.document.uri;
+  const folder =
+    (active && vscode.workspace.getWorkspaceFolder(active)) ||
+    (folders.length === 1
+      ? folders[0]
+      : await vscode.window.showWorkspaceFolderPick({ placeHolder: "Which project should bumpscan check?" }));
+  return folder && { cwd: folder.uri.fsPath, label: folder.name };
 }
 
-/** Reads a file's lines, once per file, so every usage in it is cheap to place. */
-async function lineReader(files: string[]) {
-  const cache = new Map<string, string[]>();
+/** Runs a scan behind a cancellable progress notification. Undefined when cancelled or failed. */
+async function withScan<T>(title: string, scan: (options: Pick<RunOptions, "signal">) => Promise<T>) {
+  return vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title, cancellable: true },
+    async (_progress, token) => {
+      const controller = new AbortController();
+      token.onCancellationRequested(() => controller.abort());
+      try {
+        return await scan({ signal: controller.signal });
+      } catch (error) {
+        if (error instanceof Cancelled) output.appendLine("  cancelled");
+        else showFailure(error);
+        return undefined;
+      }
+    },
+  );
+}
+
+function toDiagnostic(problem: Problem): vscode.Diagnostic {
+  const range = new vscode.Range(problem.line, problem.startColumn, problem.line, problem.endColumn);
+  const diagnostic = new vscode.Diagnostic(
+    range,
+    problem.message,
+    problem.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
+  );
+  diagnostic.source = "bumpscan";
+  return diagnostic;
+}
+
+function redraw(uri: vscode.Uri) {
+  diagnostics.set(uri, (drawn.get(uri.toString()) ?? []).map(toDiagnostic));
+}
+
+function renameCount(): number {
+  return [...drawn.values()].flat().filter((problem) => problem.rename).length;
+}
+
+function updateContext() {
+  void vscode.commands.executeCommand("setContext", "bumpscan.hasRenames", renameCount() > 0);
+}
+
+function clear() {
+  drawn.clear();
+  diagnostics.clear();
+  updateContext();
+}
+
+/** Every file a scan points at, as the CLI read it. */
+async function readTexts(files: string[]): Promise<Map<string, string>> {
+  const texts = new Map<string, string>();
   await Promise.all(
     [...new Set(files)].map(async (file) => {
       try {
-        cache.set(file, (await readFile(file, "utf8")).split(/\r?\n/));
+        texts.set(file, withoutBom(await readFile(file, "utf8")));
       } catch {
-        cache.set(file, []);
+        texts.set(file, "");
       }
     }),
   );
-  return (file: string, line: number) => cache.get(file)?.[line - 1] ?? "";
+  return texts;
 }
 
-async function show(scan: ScanResult, folder: vscode.WorkspaceFolder) {
-  const { includeRisky } = settings();
-  problems.clear();
+async function show(scan: ScanResult, project: Project) {
+  clear();
 
-  const lineTextOf = await lineReader(scan.hits.flatMap((hit) => hit.usages.map((usage) => usage.file)));
-  const found = toProblems(scan, lineTextOf, includeRisky);
-
-  const byFile = new Map<string, vscode.Diagnostic[]>();
+  const texts = await readTexts(scan.hits.flatMap((hit) => hit.usages.map((usage) => usage.file)));
+  const found = toProblems(scan, (file) => texts.get(file) ?? "", includeRisky());
   for (const problem of found) {
-    const range = new vscode.Range(problem.line, problem.startColumn, problem.line, problem.endColumn);
-    const diagnostic = new vscode.Diagnostic(
-      range,
-      problem.message,
-      problem.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
-    );
-    diagnostic.source = "bumpscan";
-    byFile.set(problem.file, [...(byFile.get(problem.file) ?? []), diagnostic]);
+    const key = vscode.Uri.file(problem.file).toString();
+    drawn.set(key, [...(drawn.get(key) ?? []), problem]);
   }
-  for (const [file, list] of byFile) problems.set(vscode.Uri.file(file), list);
+  for (const key of drawn.keys()) redraw(vscode.Uri.parse(key));
+  updateContext();
 
   const wide = projectWideChanges(scan);
   for (const change of wide) output.appendLine(`  whole project: ${change.message}`);
-  output.appendLine(summarise(scan));
+  output.appendLine(`  ${summarise(scan)} · ${scan.filesScanned} files scanned in ${project.label}`);
 
   if (!found.length && !wide.length) {
-    vscode.window.showInformationMessage(`bumpscan: ${summarise(scan)}`);
+    void vscode.window.showInformationMessage(`bumpscan: ${summarise(scan)}`);
     return;
   }
 
+  const renames = renameCount();
+  const actions = ["Show problems", ...(renames ? [`Fix ${renames} rename${renames === 1 ? "" : "s"}`] : []), "Details"];
   const wideNote = wide.length ? ` Also: ${wide.map((change) => change.message).join("; ")}.` : "";
-  const choice = await vscode.window.showWarningMessage(
-    `bumpscan: ${summarise(scan)}.${wideNote}`,
-    "Show problems",
-    "Details",
-  );
+  const choice = await vscode.window.showWarningMessage(`bumpscan: ${summarise(scan)}.${wideNote}`, ...actions);
   if (choice === "Show problems") await vscode.commands.executeCommand("workbench.actions.view.problems");
-  if (choice === "Details") output.show(true);
-
-  // Keep the folder in the log, so a monorepo scan is easy to follow.
-  output.appendLine(`  scanned ${scan.filesScanned} files in ${folder.name}`);
+  else if (choice === "Details") output.show(true);
+  else if (choice?.startsWith("Fix ")) await applyRenames();
 }
 
-async function dependencyNames(folder: vscode.WorkspaceFolder): Promise<string[]> {
+async function dependencyNames(cwd: string): Promise<string[]> {
   try {
-    const file = path.join(folder.uri.fsPath, "package.json");
-    const json = JSON.parse((await readFile(file, "utf8")).replace(/^﻿/, ""));
+    const json = JSON.parse(withoutBom(await readFile(path.join(cwd, "package.json"), "utf8")));
     return [...Object.keys(json.dependencies ?? {}), ...Object.keys(json.devDependencies ?? {})]
       .filter((name) => !name.startsWith("@types/"))
       .sort();
@@ -99,88 +168,170 @@ async function dependencyNames(folder: vscode.WorkspaceFolder): Promise<string[]
   }
 }
 
-async function checkOne(target?: string) {
-  const folder = workspaceFolder();
-  if (!folder) return;
+/** `target` is `express@5` when called from code or tests; from the explorer it is a package.json. */
+async function checkOne(target?: string | vscode.Uri, known?: Project) {
+  const project = known ?? (await pickProject(target instanceof vscode.Uri ? target : undefined));
+  if (!project) return;
 
-  let chosen = target;
+  let chosen = typeof target === "string" ? target : undefined;
   if (!chosen) {
-    const names = await dependencyNames(folder);
+    const names = await dependencyNames(project.cwd);
     const picked = names.length
       ? await vscode.window.showQuickPick(names, { placeHolder: "Which dependency are you thinking of upgrading?" })
       : await vscode.window.showInputBox({ prompt: "Package to check, e.g. express" });
     if (!picked) return;
 
     const version = await vscode.window.showInputBox({
-      prompt: `Upgrade ${picked} to which version?`,
+      prompt: `Upgrade ${picked} to which version? (a version, a range like ^5, or latest)`,
       value: "latest",
     });
     if (!version) return;
-    chosen = `${picked}@${version}`;
+    chosen = `${picked.trim()}@${version.trim()}`;
   }
 
-  await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `bumpscan: checking ${chosen}…` },
-    async () => {
-      try {
-        const scan = await scanOne(chosen, folder.uri.fsPath, settings().runner);
-        await show(scan, folder);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        output.appendLine(message);
-        vscode.window.showErrorMessage(`bumpscan failed: ${message.split("\n")[0]}`, "Details").then((choice) => {
-          if (choice === "Details") output.show(true);
-        });
-      }
-    },
+  output.appendLine(`bumpscan ${chosen}  (${project.label})`);
+  const upgrade = chosen;
+  const scan = await withScan(`bumpscan: checking ${upgrade}…`, (options) =>
+    scanOne(upgrade, { ...options, cwd: project.cwd }),
   );
+  // Shown after the progress closes, so it does not keep spinning while the result waits to be read.
+  if (scan) await show(scan, project);
 }
 
-async function checkAll() {
-  const folder = workspaceFolder();
-  if (!folder) return;
+async function checkAll(resource?: vscode.Uri) {
+  const project = await pickProject(resource);
+  if (!project) return;
 
-  const scan = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: "bumpscan: checking every dependency…" },
-    async () => {
-      try {
-        return await scanAll(folder.uri.fsPath, settings().runner);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        output.appendLine(message);
-        vscode.window.showErrorMessage(`bumpscan failed: ${message.split("\n")[0]}`);
-        return undefined;
-      }
-    },
+  output.appendLine(`bumpscan  (every dependency in ${project.label})`);
+  const scan = await withScan("bumpscan: checking every dependency…", (options) =>
+    scanAll({ ...options, cwd: project.cwd }),
   );
   if (!scan) return;
 
   const items = dependencyItems(scan);
   if (!items.length) {
-    vscode.window.showInformationMessage("bumpscan: every dependency is already up to date.");
+    void vscode.window.showInformationMessage("bumpscan: every dependency is already up to date.");
     return;
   }
 
   const picked = await vscode.window.showQuickPick(items, {
-    placeHolder: `${items.length} upgrades available — pick one to see the lines it breaks`,
+    placeHolder: `${items.length} dependencies to look at, worst first. Pick one to see the lines it breaks`,
   });
-  if (picked) await checkOne(`${picked.name}@${picked.to ?? "latest"}`);
+  if (picked) await checkOne(`${picked.name}@${picked.to ?? "latest"}`, project);
+}
+
+/** Replaces each renamed name, but only where the text is still the old name. */
+async function renameEdit(entries: [vscode.Uri, Problem[]][]): Promise<[vscode.WorkspaceEdit, number]> {
+  const edit = new vscode.WorkspaceEdit();
+  let count = 0;
+  for (const [uri, problems] of entries) {
+    if (!problems.some((problem) => problem.rename)) continue;
+    const document = await vscode.workspace.openTextDocument(uri);
+    for (const problem of problems) {
+      if (!problem.rename) continue;
+      const range = new vscode.Range(problem.line, problem.startColumn, problem.line, problem.endColumn);
+      if (document.getText(range) !== problem.rename.from) continue;
+      edit.replace(uri, range, problem.rename.to);
+      count++;
+    }
+  }
+  return [edit, count];
+}
+
+/** Every rename bumpscan found, as one undoable edit. The editor version of `--fix`. */
+async function applyRenames() {
+  const entries = [...drawn.entries()].map(([key, problems]) => [vscode.Uri.parse(key), problems] as [vscode.Uri, Problem[]]);
+  const [edit, count] = await renameEdit(entries);
+  if (!count) {
+    void vscode.window.showInformationMessage("bumpscan: there is nothing left to rename.");
+    return;
+  }
+  await vscode.workspace.applyEdit(edit);
+  void vscode.window.showInformationMessage(
+    `bumpscan: renamed ${count} use${count === 1 ? "" : "s"}. Undo with Ctrl+Z; the other changes still need you.`,
+  );
+}
+
+/** The lightbulb on a renamed name. */
+const quickFixes: vscode.CodeActionProvider = {
+  provideCodeActions(document, _range, context) {
+    const problems = drawn.get(document.uri.toString()) ?? [];
+    const actions: vscode.CodeAction[] = [];
+
+    for (const diagnostic of context.diagnostics) {
+      if (diagnostic.source !== "bumpscan") continue;
+      const { start, end } = diagnostic.range;
+      const problem = problems.find(
+        (p) => p.rename && p.line === start.line && p.startColumn === start.character && p.endColumn === end.character,
+      );
+      if (!problem?.rename || document.getText(diagnostic.range) !== problem.rename.from) continue;
+
+      const action = new vscode.CodeAction(
+        `Rename ${problem.rename.from} to ${problem.rename.to}`,
+        vscode.CodeActionKind.QuickFix,
+      );
+      action.edit = new vscode.WorkspaceEdit();
+      action.edit.replace(document.uri, diagnostic.range, problem.rename.to);
+      action.diagnostics = [diagnostic];
+      action.isPreferred = true;
+      actions.push(action);
+    }
+
+    const total = renameCount();
+    if (actions.length && total > 1) {
+      const all = new vscode.CodeAction(`Fix all ${total} renames bumpscan found`, vscode.CodeActionKind.QuickFix);
+      all.command = { command: "bumpscan.applyRenames", title: all.title };
+      actions.push(all);
+    }
+    return actions;
+  },
+};
+
+/** Marks stay on their lines while the file is edited; a mark on an edited line goes away. */
+function followEdits(event: vscode.TextDocumentChangeEvent) {
+  const key = event.document.uri.toString();
+  const problems = drawn.get(key);
+  if (!problems?.length || !event.contentChanges.length) return;
+
+  const shifted = shiftProblems(
+    problems,
+    event.contentChanges.map((change) => ({
+      startLine: change.range.start.line,
+      endLine: change.range.end.line,
+      newLines: change.text.split("\n").length - 1,
+    })),
+  );
+  drawn.set(key, shifted);
+  redraw(event.document.uri);
+  if (shifted.length !== problems.length) updateContext();
 }
 
 export function activate(context: vscode.ExtensionContext) {
-  problems = vscode.languages.createDiagnosticCollection("bumpscan");
+  diagnostics = vscode.languages.createDiagnosticCollection("bumpscan");
   output = vscode.window.createOutputChannel("bumpscan");
 
+  const code = [
+    { scheme: "file", language: "typescript" },
+    { scheme: "file", language: "typescriptreact" },
+    { scheme: "file", language: "javascript" },
+    { scheme: "file", language: "javascriptreact" },
+  ];
+
   context.subscriptions.push(
-    problems,
+    diagnostics,
     output,
-    // The optional target lets other extensions, tasks and tests pass `express@5` directly.
-    vscode.commands.registerCommand("bumpscan.checkOne", (target?: string) => checkOne(target)),
-    vscode.commands.registerCommand("bumpscan.checkAll", () => checkAll()),
-    vscode.commands.registerCommand("bumpscan.clear", () => problems.clear()),
+    // `checkOne` also takes a target like `express@5`, for other extensions, tasks and tests.
+    vscode.commands.registerCommand("bumpscan.checkOne", (target?: string | vscode.Uri) => checkOne(target)),
+    vscode.commands.registerCommand("bumpscan.checkAll", (resource?: vscode.Uri) => checkAll(resource)),
+    vscode.commands.registerCommand("bumpscan.applyRenames", () => applyRenames()),
+    vscode.commands.registerCommand("bumpscan.clear", () => clear()),
+    vscode.languages.registerCodeActionsProvider(code, quickFixes, {
+      providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
+    }),
+    vscode.workspace.onDidChangeTextDocument(followEdits),
   );
 }
 
 export function deactivate() {
-  problems?.dispose();
+  drawn.clear();
 }

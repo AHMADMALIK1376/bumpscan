@@ -5,12 +5,13 @@
   "version": "0.1.0",
   "publisher": "AhmadMalik1376",
   "license": "MIT",
+  "pricing": "Free",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AHMADMALIK1376/bumpscan.git",
     "directory": "extension"
   },
-  "homepage": "https://github.com/AHMADMALIK1376/bumpscan#readme",
+  "homepage": "https://github.com/AHMADMALIK1376/bumpscan/tree/main/extension#readme",
   "bugs": {
     "url": "https://github.com/AHMADMALIK1376/bumpscan/issues"
   },
@@ -23,17 +24,21 @@
     "upgrade",
     "breaking changes",
     "dependencies",
-    "semver"
+    "semver",
+    "dependabot",
+    "renovate",
+    "typescript"
   ],
   "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.95.0"
   },
   "main": "./out/extension.js",
-  "activationEvents": [
-    "onCommand:bumpscan.checkOne",
-    "onCommand:bumpscan.checkAll"
-  ],
+  "activationEvents": [],
   "contributes": {
     "commands": [
       {
@@ -47,27 +52,39 @@
         "category": "bumpscan"
       },
       {
+        "command": "bumpscan.applyRenames",
+        "title": "Fix every rename it found",
+        "category": "bumpscan"
+      },
+      {
         "command": "bumpscan.clear",
         "title": "Clear results",
         "category": "bumpscan"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "bumpscan.applyRenames",
+          "when": "bumpscan.hasRenames"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "bumpscan.checkAll",
+          "when": "resourceFilename == package.json",
+          "group": "bumpscan@1"
+        },
+        {
+          "command": "bumpscan.checkOne",
+          "when": "resourceFilename == package.json",
+          "group": "bumpscan@2"
+        }
+      ]
+    },
     "configuration": {
       "title": "bumpscan",
       "properties": {
-        "bumpscan.runner": {
-          "type": "string",
-          "default": "npx",
-          "enum": [
-            "npx",
-            "global"
-          ],
-          "enumDescriptions": [
-            "Run through npx, which fetches bumpscan when needed",
-            "Run the bumpscan already installed on your machine"
-          ],
-          "description": "How to run bumpscan."
-        },
         "bumpscan.includeRisky": {
           "type": "boolean",
           "default": true,
@@ -77,14 +94,17 @@
     }
   },
   "scripts": {
-    "build": "tsup",
+    "build": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:vscode": "npm run build && node test-vscode/run.cjs",
     "package": "npm run build && vsce package"
   },
   "devDependencies": {
     "@types/node": "^26.6.2",
-    "@types/vscode": "^1.90.0",
+    "@types/vscode": "~1.95.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.0.0",
     "tsup": "^8.5.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.1"

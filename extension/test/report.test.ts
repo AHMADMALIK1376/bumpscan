@@ -3,9 +3,12 @@ import {
   dependencyItems,
   highlight,
   lastSegment,
+  positionAt,
   projectWideChanges,
+  shiftProblems,
   summarise,
   toProblems,
+  type Problem,
   type ScanResult,
 } from "../src/report.js";
 
@@ -61,8 +64,19 @@ describe("lastSegment", () => {
   });
 });
 
+describe("positionAt", () => {
+  it("counts lines and characters the way the editor does, CRLF included", () => {
+    const text = "import a from 'a';\r\nconst b = a.old();\n";
+    const offset = text.indexOf("old");
+    expect(positionAt(text, offset)).toEqual({ line: 1, character: 12 });
+    expect(positionAt(text, 0)).toEqual({ line: 0, character: 0 });
+  });
+});
+
 describe("toProblems", () => {
-  const lineTextOf = () => 'const id = req.param("id");';
+  // Line 8 of the file, as in the usage above.
+  const serverFile = `${"\n".repeat(7)}const id = req.param("id");\n`;
+  const lineTextOf = () => serverFile;
 
   it("makes one problem per usage, with the fix in the message", () => {
     const problems = toProblems(scan({ hits: [removedParam] }), lineTextOf);
@@ -88,6 +102,82 @@ describe("toProblems", () => {
       usages: [{ file: "/repo/a.ts", line: 1, column: 1, code: "" }],
     };
     expect(toProblems(scan({ hits: [safe] }), lineTextOf)).toEqual([]);
+  });
+
+  it("marks the name the CLI matched, even when it appears earlier on the line", () => {
+    // `Level` is in the import too; the name range says which one this usage is.
+    const text = 'import chalk, { Level } from "chalk";\nconst level: Level = Level.None;\n';
+    const offset = text.lastIndexOf("Level");
+    const hit = {
+      change: { path: "Level", severity: "breaking" as const, message: "renamed to ColorSupportLevel", renamedTo: "ColorSupportLevel" },
+      usages: [{ file: "/repo/a.ts", line: 2, column: 22, code: "", nameRange: [offset, offset + 5] as [number, number] }],
+    };
+    const [problem] = toProblems(scan({ hits: [hit] }), () => text);
+    expect(problem).toMatchObject({ line: 1, startColumn: 21, endColumn: 26 });
+    expect(problem!.rename).toEqual({ from: "Level", to: "ColorSupportLevel" });
+  });
+
+  it("does not count a byte-order mark, as the editor does not show one", () => {
+    const text = '﻿import { Level } from "chalk";\n';
+    const offset = text.indexOf("Level") - 1;
+    const hit = {
+      change: { path: "Level", severity: "breaking" as const, message: "renamed", renamedTo: "ColorSupportLevel" },
+      usages: [{ file: "/repo/a.ts", line: 1, column: 10, code: "", nameRange: [offset, offset + 5] as [number, number] }],
+    };
+    const [problem] = toProblems(scan({ hits: [hit] }), () => text);
+    expect(problem).toMatchObject({ line: 0, startColumn: 9, endColumn: 14, rename: { from: "Level" } });
+  });
+
+  it("offers no rename when the marked text is not the old name", () => {
+    // `import { Level as L }`: the usage is `L`, and renaming it would break the alias.
+    const text = "const x: L = 1;\n";
+    const hit = {
+      change: { path: "Level", severity: "breaking" as const, message: "renamed", renamedTo: "ColorSupportLevel" },
+      usages: [{ file: "/repo/a.ts", line: 1, column: 10, code: "", nameRange: [9, 10] as [number, number] }],
+    };
+    const [problem] = toProblems(scan({ hits: [hit] }), () => text);
+    expect(problem!.rename).toBeUndefined();
+  });
+
+  it("falls back to searching the line when the name range does not fit the file", () => {
+    const hit = {
+      change: removedParam.change,
+      usages: [{ ...removedParam.usages[0]!, nameRange: [5000, 5005] as [number, number] }],
+    };
+    expect(toProblems(scan({ hits: [hit] }), lineTextOf)[0]).toMatchObject({ line: 7, startColumn: 15, endColumn: 20 });
+  });
+});
+
+describe("shiftProblems", () => {
+  const at = (line: number): Problem => ({
+    file: "/a.ts",
+    line,
+    startColumn: 0,
+    endColumn: 1,
+    severity: "error",
+    message: `line ${line}`,
+  });
+
+  it("drops the mark on a line that was edited and leaves the rest", () => {
+    const after = shiftProblems([at(1), at(5), at(9)], [{ startLine: 5, endLine: 5, newLines: 0 }]);
+    expect(after.map((p) => p.line)).toEqual([1, 9]);
+  });
+
+  it("moves marks below an edit that added or removed lines", () => {
+    expect(shiftProblems([at(1), at(9)], [{ startLine: 3, endLine: 3, newLines: 2 }]).map((p) => p.line)).toEqual([1, 11]);
+    expect(shiftProblems([at(1), at(9)], [{ startLine: 3, endLine: 6, newLines: 0 }]).map((p) => p.line)).toEqual([1, 6]);
+  });
+
+  it("applies several edits from one change as if they happened together", () => {
+    // Two lines inserted at line 2 and one at line 7, both measured before either happened.
+    const after = shiftProblems(
+      [at(0), at(4), at(10)],
+      [
+        { startLine: 2, endLine: 2, newLines: 2 },
+        { startLine: 7, endLine: 7, newLines: 1 },
+      ],
+    );
+    expect(after.map((p) => p.line)).toEqual([0, 6, 13]);
   });
 });
 
@@ -132,5 +222,24 @@ describe("dependencyItems", () => {
       results: [{ name: "odd", from: "1.0.0", to: "2.0.0", breaking: 0, risky: 0, error: "no types" }],
     });
     expect(items[0]!.detail).toContain("could not check: no types");
+  });
+
+  it("lists a failed dependency the way the CLI reports it, with no versions, last", () => {
+    const items = dependencyItems({
+      filesScanned: 1,
+      results: [
+        { name: "private-pkg", breaking: 0, risky: 0, error: "404 Not Found" },
+        { name: "up-to-date", from: "3.0.0", to: "3.0.0", breaking: 0, risky: 0 },
+        { name: "old-one", from: "1.0.0", to: "2.0.0", breaking: 0, risky: 0 },
+      ],
+    });
+    expect(items.map((item) => item.name)).toEqual(["old-one", "private-pkg"]);
+    expect(items[1]!.label).toContain("$(question)");
+  });
+});
+
+describe("summarise, same version", () => {
+  it("says you are already on it rather than that nothing is affected", () => {
+    expect(summarise(scan({ to: { name: "express", version: "4.22.3" } }))).toContain("already on this version");
   });
 });

@@ -10,6 +10,8 @@ export interface Usage {
   /** 1-based. */
   column: number;
   code: string;
+  /** Offsets of just the name in the file (without a byte-order mark). Absent when renaming is unsafe. */
+  nameRange?: [start: number, end: number];
 }
 
 export interface Change {
@@ -17,6 +19,8 @@ export interface Change {
   severity: "breaking" | "maybe" | "safe";
   message: string;
   fix?: string;
+  /** The new name, when this is a plain rename. */
+  renamedTo?: string;
 }
 
 export interface Hit {
@@ -55,6 +59,8 @@ export interface Problem {
   endColumn: number;
   severity: "error" | "warning";
   message: string;
+  /** Set when the marked text can simply be renamed, which the Quick Fix offers. */
+  rename?: { from: string; to: string };
 }
 
 /** `Request.param` → `param`, so the name can be found in the line of code. */
@@ -79,38 +85,90 @@ export function highlight(lineText: string, column: number, name: string): [star
   return [from, Math.max(from + 1, lineText.trimEnd().length)];
 }
 
+/** Line and character of an offset, counted the way the editor counts them. */
+export function positionAt(text: string, offset: number): { line: number; character: number } {
+  const before = text.slice(0, offset);
+  const line = before.split("\n").length - 1;
+  return { line, character: offset - (before.lastIndexOf("\n") + 1) };
+}
+
+/** The editor never shows a byte-order mark, and the CLI's offsets don't count one. */
+export function withoutBom(text: string): string {
+  return text.replace(/^﻿/, "");
+}
+
 export function problemMessage(scan: ScanResult, change: Change): string {
   const upgrade = `${scan.to.name} ${scan.from.version} → ${scan.to.version}`;
   const fix = change.fix ? `\nFix: ${change.fix}` : "";
   return `${change.path}: ${change.message} (${upgrade})${fix}`;
 }
 
-/** One problem per place in the code, ready to be drawn in the editor. */
-export function toProblems(
-  scan: ScanResult,
-  lineTextOf: (file: string, line: number) => string,
-  includeRisky = true,
-): Problem[] {
+/** Where to draw one usage: the exact name the CLI matched, or the best guess from the line. */
+function place(usage: Usage, text: string, name: string) {
+  if (usage.nameRange) {
+    const [start, end] = usage.nameRange;
+    if (start >= 0 && end > start && end <= text.length && !text.slice(start, end).includes("\n")) {
+      const { line, character } = positionAt(text, start);
+      return { line, startColumn: character, endColumn: character + (end - start), exact: text.slice(start, end) };
+    }
+  }
+  const lineText = text.split(/\r?\n/)[usage.line - 1] ?? "";
+  const [startColumn, endColumn] = highlight(lineText, usage.column, name);
+  return { line: usage.line - 1, startColumn, endColumn, exact: undefined };
+}
+
+/**
+ * One problem per place in the code, ready to be drawn in the editor.
+ * `textOf` gives a file's text as the CLI read it.
+ */
+export function toProblems(scan: ScanResult, textOf: (file: string) => string, includeRisky = true): Problem[] {
   const problems: Problem[] = [];
 
   for (const hit of scan.hits) {
     if (hit.change.severity === "safe") continue;
     if (hit.change.severity === "maybe" && !includeRisky) continue;
 
+    const name = lastSegment(hit.change.path);
     for (const usage of hit.usages) {
-      const text = lineTextOf(usage.file, usage.line);
-      const [startColumn, endColumn] = highlight(text, usage.column, lastSegment(hit.change.path));
+      const spot = place(usage, withoutBom(textOf(usage.file)), name);
+      const to = hit.change.renamedTo;
       problems.push({
         file: usage.file,
-        line: usage.line - 1,
-        startColumn,
-        endColumn,
+        line: spot.line,
+        startColumn: spot.startColumn,
+        endColumn: spot.endColumn,
         severity: hit.change.severity === "breaking" ? "error" : "warning",
         message: problemMessage(scan, hit.change),
+        // Only offered when the marked text is exactly the old name, as `--fix` does.
+        ...(to && spot.exact === name ? { rename: { from: name, to } } : {}),
       });
     }
   }
   return problems;
+}
+
+/** One edit to a document, in the editor's 0-based lines. */
+export interface LineEdit {
+  startLine: number;
+  endLine: number;
+  /** How many line breaks the new text holds. */
+  newLines: number;
+}
+
+/**
+ * Keeps marks on the right lines while the file is edited. A mark on a line that was
+ * edited is dropped (it was most likely just fixed); marks below move with the text.
+ */
+export function shiftProblems(problems: Problem[], edits: LineEdit[]): Problem[] {
+  let result = problems;
+  // Bottom up, so every edit's line numbers still mean what they meant before any of them.
+  for (const edit of [...edits].sort((a, b) => b.startLine - a.startLine)) {
+    const delta = edit.newLines - (edit.endLine - edit.startLine);
+    result = result
+      .filter((problem) => problem.line < edit.startLine || problem.line > edit.endLine)
+      .map((problem) => (problem.line > edit.endLine && delta ? { ...problem, line: problem.line + delta } : problem));
+  }
+  return result;
 }
 
 /** Changes that affect the whole project, e.g. ESM-only or a newer Node. They belong to no line. */
@@ -123,22 +181,35 @@ export function summarise(scan: ScanResult): string {
   const breaking = count("breaking");
   const risky = count("maybe");
   const upgrade = `${scan.to.name} ${scan.from.version} → ${scan.to.version}`;
+  const files = `${scan.filesScanned} file${scan.filesScanned === 1 ? "" : "s"}`;
 
-  if (!breaking && !risky) return `${upgrade}: nothing in your code is affected (${scan.filesScanned} files scanned)`;
+  if (scan.from.version === scan.to.version) return `${upgrade}: you are already on this version`;
+  if (!breaking && !risky) return `${upgrade}: nothing in your code is affected (${files} scanned)`;
   return `${upgrade}: ${breaking} breaking, ${risky} risky in your code`;
 }
 
-/** Lines for the "check every dependency" list, worst first. */
+/**
+ * Lines for the "check every dependency" list, worst first. A dependency that could not
+ * be checked has no versions, so it is listed on its own rather than taken for up to date.
+ */
 export function dependencyItems(scan: ProjectScan): { label: string; detail: string; name: string; to?: string }[] {
-  return scan.results
-    .filter((result) => result.from !== result.to)
-    .sort((a, b) => b.breaking - a.breaking || b.risky - a.risky)
-    .map((result) => ({
+  const failed = scan.results.filter((result) => result.error);
+  const upgradable = scan.results
+    .filter((result) => !result.error && result.from !== result.to)
+    .sort((a, b) => b.breaking - a.breaking || b.risky - a.risky);
+
+  return [
+    ...upgradable.map((result) => ({
       name: result.name,
       to: result.to,
       label: `${result.breaking ? "$(error)" : result.risky ? "$(warning)" : "$(check)"} ${result.name}`,
-      detail: result.error
-        ? `could not check: ${result.error}`
-        : `${result.from} → ${result.to}  ·  ${result.breaking} breaking, ${result.risky} risky`,
-    }));
+      detail: `${result.from} → ${result.to}  ·  ${result.breaking} breaking, ${result.risky} risky`,
+    })),
+    ...failed.map((result) => ({
+      name: result.name,
+      to: result.to,
+      label: `$(question) ${result.name}`,
+      detail: `could not check: ${result.error}`,
+    })),
+  ];
 }
