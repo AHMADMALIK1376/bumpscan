@@ -293,4 +293,6 @@ program
     }
   });
 
-program.parseAsync();
+// Always Node-style arguments. Left to guess, commander sees Electron's version inside
+// VS Code (where the extension runs this file) and misreads the script path as an argument.
+program.parseAsync(process.argv, { from: "node" });
