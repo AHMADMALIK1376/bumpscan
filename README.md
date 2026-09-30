@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: AHMADMALIK1376/bumpscan@v0.1.2
+      - uses: AHMADMALIK1376/bumpscan@v0.2.0
         # with:
         #   fail-on-breaking: "true"   # block the merge instead of just commenting
 ```
@@ -167,11 +167,14 @@ old one is read from the title. `--from` sets it by hand.
 ## VS Code extension
 
 The same checks inside the editor: the lines an upgrade breaks are underlined in red,
-with the fix in the tooltip. See [`extension/`](./extension).
+with the fix in the tooltip, and renames are one click on the lightbulb. Nothing else to
+install: the CLI is built in. Search for **bumpscan** in the Extensions view, or see
+[`extension/`](./extension).
 
 ```
 Ctrl+Shift+P → bumpscan: Check one dependency upgrade…
 Ctrl+Shift+P → bumpscan: Check every dependency
+Ctrl+Shift+P → bumpscan: Fix every rename it found
 ```
 
 ## Roadmap

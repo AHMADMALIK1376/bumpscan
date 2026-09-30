@@ -4,6 +4,8 @@ import path from "node:path";
 import { Command } from "commander";
 import ora from "ora";
 import pc from "picocolors";
+// Bundled in at build time, so `--version` always matches the release.
+import packageJson from "../package.json" with { type: "json" };
 import { applyFixes } from "./core/apply-fixes.js";
 import { markdownReport, titleToUpgrade } from "./core/markdown.js";
 import {
@@ -27,9 +29,6 @@ const BREAKING_LIMIT = 25;
 const MAYBE_LIMIT = 15;
 
 const program = new Command();
-
-/** Kept in step with package.json by the release commit. */
-const VERSION = "0.1.2";
 
 function short(text: string | undefined, max = 70) {
   if (!text) return "";
@@ -184,7 +183,7 @@ async function scanEverything(options: CliOptions) {
 program
   .name("bumpscan")
   .description("See which lines of your code an npm package upgrade will break, before you upgrade.")
-  .version(VERSION)
+  .version(packageJson.version)
   .argument("[package]", "package and version to upgrade to, e.g. axios@2. Leave empty to check every dependency")
   .option("-C, --cwd <dir>", "project folder to scan", process.cwd())
   .option("--all", "list every change, including ones your code never touches")
