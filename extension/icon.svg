@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- bumpscan: a package bumped up a version, and the line of your code it breaks. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#161D33"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="#2E3A63" stroke-width="3"/>
+  <g transform="translate(0 -15)">
+    <path d="M104 182 V194 M128 184 V198 M152 182 V194" stroke="#4A5A94" stroke-width="7" stroke-linecap="round"/>
+    <rect x="70" y="84" width="116" height="84" rx="12" fill="#F5A524"/>
+    <path d="M164 84 H174 a12 12 0 0 1 12 12 V156 a12 12 0 0 1 -12 12 H164 Z" fill="#DC8A12"/>
+    <rect x="70" y="92" width="116" height="12" fill="#DC8A12"/>
+    <rect x="60" y="56" width="136" height="38" rx="10" fill="#FFCB5C"/>
+    <path d="M172 56 H186 a10 10 0 0 1 10 10 V84 a10 10 0 0 1 -10 10 H172 Z" fill="#F2B23F"/>
+    <rect x="118" y="56" width="20" height="38" fill="#F2B23F"/>
+    <path d="M128 156 V114 M109 132 L128 113 L147 132" stroke="#161D33" stroke-width="14" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M64 222 q8 -13 16 0 t16 0 t16 0 t16 0 t16 0 t16 0 t16 0 t16 0" stroke="#FF4D6A" stroke-width="11" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

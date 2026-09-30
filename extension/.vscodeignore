@@ -7,3 +7,4 @@ out/**/*.map
 .vscodeignore
 test-vscode/**
 *.vsix
+icon.svg

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- A new icon that says what the extension does: a package bumped up a version, and the
+  red squiggle it leaves in your code.
+
 ## 0.1.0
 
 First release.

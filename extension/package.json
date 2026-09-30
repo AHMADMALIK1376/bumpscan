@@ -2,7 +2,7 @@
   "name": "bumpscan-vscode",
   "displayName": "bumpscan",
   "description": "See which lines of your code an npm upgrade will break, right in the editor.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "AhmadMalik1376",
   "license": "MIT",
   "pricing": "Free",
@@ -31,7 +31,7 @@
   ],
   "icon": "icon.png",
   "galleryBanner": {
-    "color": "#1e1e1e",
+    "color": "#161D33",
     "theme": "dark"
   },
   "engines": {
