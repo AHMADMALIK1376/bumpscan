@@ -4,6 +4,8 @@
  */
 
 export interface Usage {
+  /** Path into the package API, e.g. `AxiosRequestConfig.timeout`. */
+  path?: string;
   file: string;
   /** 1-based, as the CLI reports it. */
   line: number;
@@ -28,11 +30,21 @@ export interface Hit {
   usages: Usage[];
 }
 
+/** A breaking entry from the package's changelog, with the uses it talks about. */
+export interface ChangelogNote {
+  version: string;
+  text: string;
+  mentions: string[];
+  usages: Usage[];
+}
+
 export interface ScanResult {
   from: { name: string; version: string };
   to: { name: string; version: string };
   hits: Hit[];
   unusedChanges: unknown[];
+  /** Absent from CLIs older than 0.3. */
+  changelog?: ChangelogNote[];
   filesScanned: number;
   typesMissingIn?: string;
 }
@@ -57,7 +69,7 @@ export interface Problem {
   line: number;
   startColumn: number;
   endColumn: number;
-  severity: "error" | "warning" | "hint";
+  severity: "error" | "warning" | "info" | "hint";
   message: string;
   /** Drawn struck through: the code still works, but the API is marked for removal. */
   deprecated?: boolean;
@@ -147,7 +159,28 @@ export function toProblems(scan: ScanResult, textOf: (file: string) => string, i
       });
     }
   }
+
+  // Changelog entries that mention something this line uses: a behavior change the types can't show.
+  for (const note of scan.changelog ?? []) {
+    for (const usage of note.usages) {
+      const segments = (usage.path ?? "").split(".");
+      const name = note.mentions.find((m) => segments.includes(m)) ?? segments.at(-1) ?? "";
+      const spot = place(usage, withoutBom(textOf(usage.file)), name);
+      problems.push({
+        file: usage.file,
+        line: spot.line,
+        startColumn: spot.startColumn,
+        endColumn: spot.endColumn,
+        severity: "info",
+        message: changelogMessage(scan, note),
+      });
+    }
+  }
   return problems;
+}
+
+export function changelogMessage(scan: ScanResult, note: ChangelogNote): string {
+  return `${scan.to.name} ${note.version} changelog: ${note.text}`;
 }
 
 /** One edit to a document, in the editor's 0-based lines. */

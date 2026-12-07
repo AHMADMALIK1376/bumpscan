@@ -14,6 +14,7 @@ import {
   prepareUpgrade,
   scanAllDependencies,
   scanProject,
+  type ChangelogNote,
   type Hit,
   type ScanResult,
 } from "./index.js";
@@ -27,6 +28,7 @@ async function writeEmptyGithubOutput() {
 /** How many hits of each group to show before folding the rest (unless --all). */
 const BREAKING_LIMIT = 25;
 const MAYBE_LIMIT = 15;
+const CHANGELOG_LIMIT = 8;
 
 const program = new Command();
 
@@ -49,6 +51,26 @@ function printHit(hit: Hit, cwd: string, icon: string, color: (s: string) => str
     const where = `${path.relative(cwd, usage.file).replaceAll("\\", "/")}:${usage.line}:${usage.column}`;
     console.log(`       ${pc.cyan(where)}  ${pc.dim(short(usage.code, 60))}`);
   }
+}
+
+/** Breaking entries from the changelog, the ones about your code first. Never counted as breaking. */
+function printChangelog(notes: ChangelogNote[], cwd: string, all: boolean | undefined) {
+  if (!notes.length) return;
+  console.log(pc.bold(pc.blue(`From the changelog (${notes.length})`)));
+  const shown = all ? notes : notes.slice(0, CHANGELOG_LIMIT);
+  for (const note of shown) {
+    console.log(`  📝 ${pc.blue(note.version)}  ${short(note.text, all ? 280 : 110)}`);
+    if (note.usages.length) {
+      const where = note.usages
+        .slice(0, 3)
+        .map((u) => `${path.relative(cwd, u.file).replaceAll("\\", "/")}:${u.line}`)
+        .join(", ");
+      const more = note.usages.length > 3 ? ` +${note.usages.length - 3} more` : "";
+      console.log(`       ${pc.dim(`you use ${note.mentions.join(", ")}:`)} ${pc.cyan(where)}${pc.dim(more)}`);
+    }
+  }
+  if (shown.length < notes.length) console.log(pc.dim(`  …and ${notes.length - shown.length} more (use --all)`));
+  console.log();
 }
 
 interface CliOptions {
@@ -266,6 +288,7 @@ program
       group("Breaks your code", breaking, BREAKING_LIMIT, "❌", pc.red);
       group("Might break your code", maybe, MAYBE_LIMIT, "⚠️ ", pc.yellow);
       group("Deprecated, will likely break later", deprecated, MAYBE_LIMIT, "🕓", pc.magenta);
+      printChangelog(result.changelog, options.cwd, options.all);
 
       if (result.typesMissingIn) {
         console.log(pc.yellow(`⚠️  v${result.typesMissingIn} ships no type files, so its API could not be compared.`));
@@ -273,7 +296,13 @@ program
       }
 
       const files = `${result.filesScanned} file${result.filesScanned === 1 ? "" : "s"}`;
-      if (!result.hits.length) {
+      const aboutYourCode = result.changelog.filter((note) => note.usages.length).length;
+      if (!result.hits.length && aboutYourCode) {
+        console.log(
+          pc.yellow(`No API change touches your code, but ${aboutYourCode} changelog ${aboutYourCode === 1 ? "entry mentions" : "entries mention"} what you use.`),
+          pc.dim(`(${files} scanned)\n`),
+        );
+      } else if (!result.hits.length) {
         console.log(pc.green(`✅ Nothing in your code is affected. ${pc.dim(`(${files} scanned)`)}\n`));
       } else {
         const hitFiles = new Set(result.hits.flatMap((h) => h.usages.map((u) => u.file)));

@@ -88,6 +88,7 @@ function toDiagnostic(problem: Problem): vscode.Diagnostic {
   const severity = {
     error: vscode.DiagnosticSeverity.Error,
     warning: vscode.DiagnosticSeverity.Warning,
+    info: vscode.DiagnosticSeverity.Information,
     hint: vscode.DiagnosticSeverity.Hint,
   }[problem.severity];
   const diagnostic = new vscode.Diagnostic(range, problem.message, severity);
@@ -143,6 +144,10 @@ async function show(scan: ScanResult, project: Project) {
 
   const wide = projectWideChanges(scan);
   for (const change of wide) output.appendLine(`  whole project: ${change.message}`);
+  for (const note of scan.changelog ?? []) {
+    const used = note.usages.length ? `  (you use ${note.mentions.join(", ")})` : "";
+    output.appendLine(`  changelog ${note.version}: ${note.text}${used}`);
+  }
   output.appendLine(`  ${summarise(scan)} · ${scan.filesScanned} files scanned in ${project.label}`);
 
   if (!found.length && !wide.length) {

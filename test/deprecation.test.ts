@@ -137,6 +137,7 @@ describe("markdownReport and deprecations", () => {
       changes: hits.map((h) => h.change),
       hits,
       unusedChanges: [],
+      changelog: [],
       filesScanned: 3,
     }) as ScanResult;
 

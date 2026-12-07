@@ -105,6 +105,25 @@ describe("toProblems", () => {
     expect(toProblems(scan({ hits: [deprecated] }), lineTextOf, false)).toHaveLength(1);
   });
 
+  it("marks the uses a changelog entry talks about as information", () => {
+    const withNotes = {
+      ...scan({ hits: [] }),
+      changelog: [
+        {
+          version: "5.1.0",
+          text: "`listen()` now returns a promise",
+          mentions: ["listen"],
+          usages: [{ path: "Express.listen", file: "/repo/src/server.ts", line: 8, column: 1, code: "app.listen(3000);" }],
+        },
+        { version: "5.0.0", text: "Dropped Node 16", mentions: [], usages: [] },
+      ],
+    };
+    const problems = toProblems(withNotes, lineTextOf);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ severity: "info", line: 7 });
+    expect(problems[0]!.message).toContain("5.1.0 changelog: `listen()` now returns a promise");
+  });
+
   it("ignores safe changes", () => {
     const safe = {
       change: { path: "Express.new", severity: "safe" as const, message: "new method" },
