@@ -96,6 +96,15 @@ describe("toProblems", () => {
     expect(toProblems(scan({ hits: [risky] }), lineTextOf, false)).toEqual([]);
   });
 
+  it("marks deprecated uses as struck-through hints, even when risky ones are left out", () => {
+    const deprecated = {
+      change: { path: "Express.listen", severity: "deprecated" as const, message: "is now deprecated", fix: "Use serve" },
+      usages: [{ file: "/repo/src/server.ts", line: 8, column: 1, code: "app.listen(3000);" }],
+    };
+    expect(toProblems(scan({ hits: [deprecated] }), lineTextOf)[0]).toMatchObject({ severity: "hint", deprecated: true });
+    expect(toProblems(scan({ hits: [deprecated] }), lineTextOf, false)).toHaveLength(1);
+  });
+
   it("ignores safe changes", () => {
     const safe = {
       change: { path: "Express.new", severity: "safe" as const, message: "new method" },

@@ -178,6 +178,8 @@ export interface DependencyResult {
   to?: string;
   breaking: number;
   risky: number;
+  /** Things your code uses that the new version marks `@deprecated`. */
+  deprecated: number;
   /** Set when this dependency could not be checked. */
   error?: string;
   result?: ScanResult;
@@ -209,6 +211,7 @@ export async function scanAllDependencies(
           to: versions.toVersion,
           breaking: 0,
           risky: 0,
+          deprecated: 0,
         };
         options.onDone?.(upToDate);
         return upToDate;
@@ -224,6 +227,7 @@ export async function scanAllDependencies(
         to: plan.to.version,
         breaking: result.hits.filter((h) => h.change.severity === "breaking").length,
         risky: result.hits.filter((h) => h.change.severity === "maybe").length,
+        deprecated: result.hits.filter((h) => h.change.severity === "deprecated").length,
         result,
       };
     } catch (error) {
@@ -232,6 +236,7 @@ export async function scanAllDependencies(
         dev: dependency.dev,
         breaking: 0,
         risky: 0,
+        deprecated: 0,
         error: error instanceof Error ? error.message : String(error),
       };
     }

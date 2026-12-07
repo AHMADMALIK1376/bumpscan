@@ -85,12 +85,14 @@ async function withScan<T>(title: string, scan: (options: Pick<RunOptions, "sign
 
 function toDiagnostic(problem: Problem): vscode.Diagnostic {
   const range = new vscode.Range(problem.line, problem.startColumn, problem.line, problem.endColumn);
-  const diagnostic = new vscode.Diagnostic(
-    range,
-    problem.message,
-    problem.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
-  );
+  const severity = {
+    error: vscode.DiagnosticSeverity.Error,
+    warning: vscode.DiagnosticSeverity.Warning,
+    hint: vscode.DiagnosticSeverity.Hint,
+  }[problem.severity];
+  const diagnostic = new vscode.Diagnostic(range, problem.message, severity);
   diagnostic.source = "bumpscan";
+  if (problem.deprecated) diagnostic.tags = [vscode.DiagnosticTag.Deprecated];
   return diagnostic;
 }
 

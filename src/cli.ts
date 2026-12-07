@@ -149,12 +149,13 @@ async function scanEverything(options: CliOptions) {
     for (const item of upgradable) {
       const name = item.name.padEnd(width);
       const versions = pc.dim(`${item.from} → ${item.to}`.padEnd(24));
+      const deprecatedNote = item.deprecated ? pc.magenta(`  🕓 ${item.deprecated} deprecated`) : "";
       if (item.breaking) {
-        console.log(`  ${name}  ${versions}  ${pc.red(`❌ ${item.breaking} breaking`)}${item.risky ? pc.yellow(`  ⚠️ ${item.risky} risky`) : ""}`);
+        console.log(`  ${name}  ${versions}  ${pc.red(`❌ ${item.breaking} breaking`)}${item.risky ? pc.yellow(`  ⚠️ ${item.risky} risky`) : ""}${deprecatedNote}`);
       } else if (item.risky) {
-        console.log(`  ${name}  ${versions}  ${pc.yellow(`⚠️ ${item.risky} risky`)}`);
+        console.log(`  ${name}  ${versions}  ${pc.yellow(`⚠️ ${item.risky} risky`)}${deprecatedNote}`);
       } else {
-        console.log(`  ${name}  ${versions}  ${pc.green("✅ safe for your code")}`);
+        console.log(`  ${name}  ${versions}  ${pc.green("✅ safe for your code")}${deprecatedNote}`);
       }
     }
     for (const item of failed) {
@@ -246,6 +247,7 @@ program
 
       const breaking = result.hits.filter((h) => h.change.severity === "breaking");
       const maybe = result.hits.filter((h) => h.change.severity === "maybe");
+      const deprecated = result.hits.filter((h) => h.change.severity === "deprecated");
 
       const group = (title: string, list: Hit[], limit: number, icon: string, color: (s: string) => string) => {
         if (!list.length) return;
@@ -263,6 +265,7 @@ program
       }
       group("Breaks your code", breaking, BREAKING_LIMIT, "❌", pc.red);
       group("Might break your code", maybe, MAYBE_LIMIT, "⚠️ ", pc.yellow);
+      group("Deprecated, will likely break later", deprecated, MAYBE_LIMIT, "🕓", pc.magenta);
 
       if (result.typesMissingIn) {
         console.log(pc.yellow(`⚠️  v${result.typesMissingIn} ships no type files, so its API could not be compared.`));
@@ -276,7 +279,9 @@ program
         const hitFiles = new Set(result.hits.flatMap((h) => h.usages.map((u) => u.file)));
         console.log(
           pc.dim(
-            `${breaking.length} breaking, ${maybe.length} risky in ${hitFiles.size} of your files ` +
+            `${breaking.length} breaking, ${maybe.length} risky` +
+              (deprecated.length ? `, ${deprecated.length} deprecated` : "") +
+              ` in ${hitFiles.size} of your files ` +
               `· ${result.unusedChanges.length} other changes don't touch your code ` +
               `· ${files} scanned\n`,
           ),

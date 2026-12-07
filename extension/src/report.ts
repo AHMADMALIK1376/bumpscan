@@ -16,7 +16,7 @@ export interface Usage {
 
 export interface Change {
   path: string;
-  severity: "breaking" | "maybe" | "safe";
+  severity: "breaking" | "maybe" | "deprecated" | "safe";
   message: string;
   fix?: string;
   /** The new name, when this is a plain rename. */
@@ -57,8 +57,10 @@ export interface Problem {
   line: number;
   startColumn: number;
   endColumn: number;
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "hint";
   message: string;
+  /** Drawn struck through: the code still works, but the API is marked for removal. */
+  deprecated?: boolean;
   /** Set when the marked text can simply be renamed, which the Quick Fix offers. */
   rename?: { from: string; to: string };
 }
@@ -137,7 +139,8 @@ export function toProblems(scan: ScanResult, textOf: (file: string) => string, i
         line: spot.line,
         startColumn: spot.startColumn,
         endColumn: spot.endColumn,
-        severity: hit.change.severity === "breaking" ? "error" : "warning",
+        severity: hit.change.severity === "breaking" ? "error" : hit.change.severity === "maybe" ? "warning" : "hint",
+        ...(hit.change.severity === "deprecated" ? { deprecated: true } : {}),
         message: problemMessage(scan, hit.change),
         // Only offered when the marked text is exactly the old name, as `--fix` does.
         ...(to && spot.exact === name ? { rename: { from: name, to } } : {}),

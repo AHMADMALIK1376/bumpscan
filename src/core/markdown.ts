@@ -69,9 +69,10 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 export function markdownReport(result: ScanResult, cwd: string = process.cwd()): string {
   const breaking = result.hits.filter((h) => h.change.severity === "breaking");
   const risky = result.hits.filter((h) => h.change.severity === "maybe");
+  const deprecated = result.hits.filter((h) => h.change.severity === "deprecated");
   const title = `### 🧨 bumpscan · \`${result.to.name}\` ${result.from.version} → ${result.to.version}`;
 
-  if (!breaking.length && !risky.length) {
+  if (!breaking.length && !risky.length && !deprecated.length) {
     return [
       MARKER,
       title,
@@ -92,6 +93,18 @@ export function markdownReport(result: ScanResult, cwd: string = process.cwd()):
       "| What | Change | Where |",
       "| --- | --- | --- |",
       rows(risky, cwd),
+      "",
+      "</details>",
+      "",
+    );
+  }
+  if (deprecated.length) {
+    parts.push(
+      `<details><summary>🕓 Deprecated, will likely break later (${deprecated.length})</summary>`,
+      "",
+      "| What | Change | Where |",
+      "| --- | --- | --- |",
+      rows(deprecated, cwd),
       "",
       "</details>",
       "",
