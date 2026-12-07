@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **Results in package.json**: above each dependency, what upgrading it does to your code
   (`2.0.0 available · 3 breaking · 1 risky`, or `safe for your code`). Click to see the
@@ -18,6 +18,7 @@
 - **Changelog**: code that a breaking changelog entry talks about is marked as information,
   and every entry is listed in the bumpscan output.
 - Problems panel entries link to the package's version on npm.
+- The bumpscan CLI built in is now 0.3.0.
 
 ## 0.1.1
 
