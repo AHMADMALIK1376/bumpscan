@@ -42,6 +42,8 @@ exports.run = async function run() {
 
   // 0. Before any scan, package.json offers one on its dependencies section.
   const packageJson = vscode.Uri.file(path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, "package.json"));
+  // The command only works on a file the editor has open.
+  await vscode.workspace.openTextDocument(packageJson);
   const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", packageJson);
   const lensTitles = lenses.map((lens) => lens.command && lens.command.title);
   assert.ok(
