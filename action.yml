@@ -55,8 +55,12 @@ runs:
         PR_TITLE: ${{ github.event.pull_request.title }}
       # Pinned to the release this action belongs to, so a tag always runs the same code.
       run: |
-        args=(--markdown --github-output "--pr-title=$PR_TITLE")
+        args=(--markdown --github-output "--pr-title=$PR_TITLE" "--cwd=$PWD")
         if [ -n "$PACKAGE" ]; then args+=(-- "$PACKAGE"); fi
+        # npx runs from a neutral folder. Inside a project that is itself named bumpscan
+        # (this repository) it sees a matching package, skips the download, and then
+        # cannot find the command.
+        cd "$RUNNER_TEMP"
         npx --yes bumpscan@0.2.0 "${args[@]}"
 
     - if: steps.scan.outputs.markdown != '' && inputs.comment == 'true' && github.event_name == 'pull_request'
