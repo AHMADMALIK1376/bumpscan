@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Hit, ScanResult } from "../index.js";
+import type { ChangelogNote, Hit, ScanResult, Usage } from "../index.js";
 
 /** Hidden marker so the Action updates its own comment instead of adding new ones. */
 export const MARKER = "<!-- bumpscan -->";
@@ -33,8 +33,8 @@ export function titleToUpgrade(title: string): TitleUpgrade | undefined {
 }
 
 /** At most five places, written relative to the project. */
-function link(hit: Hit, cwd: string): string {
-  return hit.usages
+function link(usages: Usage[], cwd: string): string {
+  return usages
     .slice(0, 5)
     .map((usage) => {
       const relative = path.relative(cwd, usage.file).replaceAll("\\", "/");
@@ -58,9 +58,28 @@ function rows(hits: Hit[], cwd: string): string {
       const what = hit.change.path === "(package)" ? "whole project" : `\`${hit.change.path}\``;
       const fix = hit.change.fix ? ` ${hit.change.fix}` : "";
       const change = `${hit.change.message}${fix ? ` —${fix}` : ""}`;
-      return `| ${cell(what)} | ${cell(change)} | ${link(hit, cwd) || "—"} |`;
+      return `| ${cell(what)} | ${cell(change)} | ${link(hit.usages, cwd) || "—"} |`;
     })
     .join("\n");
+}
+
+/** The changelog's breaking entries as a folded list, the ones about this project first. */
+function changelogBlock(notes: ChangelogNote[] | undefined, cwd: string): string[] {
+  if (!notes?.length) return [];
+  const items = notes.slice(0, 15).map((note) => {
+    const where = note.usages.length ? ` — used in ${link(note.usages, cwd)}` : "";
+    return `- **${note.version}** ${note.text.replace(/\r?\n/g, " ")}${where}`;
+  });
+  const more = notes.length > 15 ? [`- …and ${notes.length - 15} more in the changelog`] : [];
+  return [
+    `<details><summary>📝 From the changelog (${notes.length})</summary>`,
+    "",
+    ...items,
+    ...more,
+    "",
+    "</details>",
+    "",
+  ];
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -69,15 +88,20 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 export function markdownReport(result: ScanResult, cwd: string = process.cwd()): string {
   const breaking = result.hits.filter((h) => h.change.severity === "breaking");
   const risky = result.hits.filter((h) => h.change.severity === "maybe");
+  const deprecated = result.hits.filter((h) => h.change.severity === "deprecated");
   const title = `### 🧨 bumpscan · \`${result.to.name}\` ${result.from.version} → ${result.to.version}`;
 
-  if (!breaking.length && !risky.length) {
+  if (!breaking.length && !risky.length && !deprecated.length) {
+    const notes = changelogBlock(result.changelog, cwd);
     return [
       MARKER,
       title,
       "",
       `✅ Nothing in this project uses anything that changed. ${result.changes.length} API changes, none of them yours.`,
-    ].join("\n");
+      ...(notes.length ? ["", ...notes] : []),
+    ]
+      .join("\n")
+      .trimEnd();
   }
 
   const parts = [MARKER, title, ""];
@@ -97,6 +121,20 @@ export function markdownReport(result: ScanResult, cwd: string = process.cwd()):
       "",
     );
   }
+  if (deprecated.length) {
+    parts.push(
+      `<details><summary>🕓 Deprecated, will likely break later (${deprecated.length})</summary>`,
+      "",
+      "| What | Change | Where |",
+      "| --- | --- | --- |",
+      rows(deprecated, cwd),
+      "",
+      "</details>",
+      "",
+    );
+  }
+
+  parts.push(...changelogBlock(result.changelog, cwd));
 
   parts.push(
     `<sub>${plural(result.unusedChanges.length, "other change")} ${result.unusedChanges.length === 1 ? "doesn't" : "don't"} touch your code · ${plural(result.filesScanned, "file")} scanned · [bumpscan](https://github.com/AHMADMALIK1376/bumpscan)</sub>`,

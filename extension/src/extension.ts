@@ -1,23 +1,119 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import * as vscode from "vscode";
 import {
   dependencyItems,
+  hoverMarkdown,
+  npmUrl,
   projectWideChanges,
   shiftProblems,
   summarise,
   toProblems,
   withoutBom,
   type Problem,
+  type ProjectScan,
   type ScanResult,
 } from "./report.js";
+import { closestProject, dependencyLenses, latestScan, type ScanState } from "./lenses.js";
 import { Cancelled, scanAll, scanOne, type RunOptions } from "./run.js";
+import { Scheduler } from "./schedule.js";
+import { statusView } from "./status.js";
 
 let diagnostics: vscode.DiagnosticCollection;
 let output: vscode.OutputChannel;
+let statusItem: vscode.StatusBarItem;
 
 /** What is drawn in each file, keyed by URI. The one place marks and quick fixes are read from. */
 const drawn = new Map<string, Problem[]>();
+
+/**
+ * The latest "every dependency" scan of each project folder, whoever started it.
+ * The package.json lenses read it, and change whenever it does.
+ */
+const scans = new Map<string, ScanState>();
+const scansChanged = new vscode.EventEmitter<void>();
+
+function setScanState(cwd: string, state: ScanState | undefined) {
+  if (state) scans.set(cwd, state);
+  else scans.delete(cwd);
+  scansChanged.fire();
+}
+
+/**
+ * Checks every dependency and records the outcome for the lenses. A cancelled scan puts
+ * back what was there before; a failed one keeps the old results visible under the error.
+ */
+async function trackedScanAll(cwd: string, signal?: AbortSignal): Promise<ProjectScan> {
+  const previous = latestScan(scans.get(cwd));
+  const mine: ScanState = { status: "running", previous };
+  setScanState(cwd, mine);
+  // A newer run may have replaced this one by the time it ends; then it has nothing to say.
+  const stillMine = () => scans.get(cwd) === mine;
+  try {
+    const scan = await scanAll({ cwd, signal });
+    if (stillMine()) setScanState(cwd, { status: "done", scan });
+    return scan;
+  } catch (error) {
+    if (stillMine()) {
+      if (error instanceof Cancelled) setScanState(cwd, previous ? { status: "done", scan: previous } : undefined);
+      else setScanState(cwd, { status: "failed", error: errorMessage(error), previous });
+    }
+    throw error;
+  }
+}
+
+/**
+ * At most one "every dependency" scan per project folder. A new one, started by hand or
+ * by a change on disk, cancels the one still running.
+ */
+const scheduler = new Scheduler<ProjectScan>((cwd, signal) => trackedScanAll(cwd, signal), {
+  delayMs: 2000,
+  // Background scans never pop up: the lens shows the failure, the details go here.
+  onError: (cwd, error) => output.appendLine(`  background check of ${cwd} failed: ${errorMessage(error)}`),
+});
+
+type AutoScan = "onSave" | "onOpenAndSave" | "off";
+
+function autoScan(): AutoScan {
+  return vscode.workspace.getConfiguration("bumpscan").get<AutoScan>("autoScan", "onSave");
+}
+
+/** The files whose change means the dependencies changed. */
+const DEPENDENCY_FILES = "**/{package.json,package-lock.json,npm-shrinkwrap.json,yarn.lock,pnpm-lock.yaml}";
+
+/**
+ * The project a changed file belongs to: one already scanned above it (a monorepo root),
+ * else the workspace folder when it is a project, else the file's own folder.
+ */
+function projectOfFile(uri: vscode.Uri): string | undefined {
+  if (uri.scheme !== "file" || uri.fsPath.split(/[\\/]/).includes("node_modules")) return undefined;
+  const folder = path.dirname(uri.fsPath);
+  const scanned = closestProject(folder, scans.keys());
+  if (scanned) return scanned;
+  const root = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+  if (root && closestProject(folder, [root]) && existsSync(path.join(root, "package.json"))) return root;
+  return existsSync(path.join(folder, "package.json")) ? folder : undefined;
+}
+
+function rescanLater(uri: vscode.Uri) {
+  if (autoScan() === "off") return;
+  const cwd = projectOfFile(uri);
+  if (!cwd) return;
+  if (!scheduler.isBusy(cwd)) output.appendLine(`bumpscan  (${path.basename(uri.fsPath)} changed, checking ${projectAt(cwd).label} again)`);
+  scheduler.request(cwd);
+}
+
+/** With autoScan set to onOpenAndSave, every workspace folder that is a project gets checked once. */
+function scanOnOpen() {
+  if (autoScan() !== "onOpenAndSave") return;
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    const cwd = folder.uri.fsPath;
+    if (!existsSync(path.join(cwd, "package.json")) || scans.has(cwd)) continue;
+    output.appendLine(`bumpscan  (checking ${folder.name} on open)`);
+    scheduler.request(cwd);
+  }
+}
 
 /** The folder a scan runs in: its package.json is the project being checked. */
 interface Project {
@@ -45,10 +141,13 @@ function showFailure(error: unknown) {
  * Which project to scan. A package.json picked in the explorer wins (handy in a monorepo),
  * then the folder holding the open file, then the only folder, and otherwise the user picks.
  */
+function projectAt(cwd: string): Project {
+  return { cwd, label: vscode.workspace.asRelativePath(cwd) || path.basename(cwd) };
+}
+
 async function pickProject(resource?: vscode.Uri): Promise<Project | undefined> {
   if (resource?.scheme === "file") {
-    const cwd = path.basename(resource.fsPath) === "package.json" ? path.dirname(resource.fsPath) : resource.fsPath;
-    return { cwd, label: vscode.workspace.asRelativePath(cwd) || path.basename(cwd) };
+    return projectAt(path.basename(resource.fsPath) === "package.json" ? path.dirname(resource.fsPath) : resource.fsPath);
   }
 
   const folders = vscode.workspace.workspaceFolders ?? [];
@@ -85,12 +184,21 @@ async function withScan<T>(title: string, scan: (options: Pick<RunOptions, "sign
 
 function toDiagnostic(problem: Problem): vscode.Diagnostic {
   const range = new vscode.Range(problem.line, problem.startColumn, problem.line, problem.endColumn);
-  const diagnostic = new vscode.Diagnostic(
-    range,
-    problem.message,
-    problem.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning,
-  );
+  const severity = {
+    error: vscode.DiagnosticSeverity.Error,
+    warning: vscode.DiagnosticSeverity.Warning,
+    info: vscode.DiagnosticSeverity.Information,
+    hint: vscode.DiagnosticSeverity.Hint,
+  }[problem.severity];
+  const diagnostic = new vscode.Diagnostic(range, problem.message, severity);
   diagnostic.source = "bumpscan";
+  // Shown next to the message in the Problems panel; it links to the version on npm and
+  // lets the panel's filter pick out one package.
+  diagnostic.code = {
+    value: `${problem.packageName}@${problem.toVersion}`,
+    target: vscode.Uri.parse(npmUrl(problem.packageName, problem.toVersion)),
+  };
+  if (problem.deprecated) diagnostic.tags = [vscode.DiagnosticTag.Deprecated];
   return diagnostic;
 }
 
@@ -141,6 +249,10 @@ async function show(scan: ScanResult, project: Project) {
 
   const wide = projectWideChanges(scan);
   for (const change of wide) output.appendLine(`  whole project: ${change.message}`);
+  for (const note of scan.changelog ?? []) {
+    const used = note.usages.length ? `  (you use ${note.mentions.join(", ")})` : "";
+    output.appendLine(`  changelog ${note.version}: ${note.text}${used}`);
+  }
   output.appendLine(`  ${summarise(scan)} · ${scan.filesScanned} files scanned in ${project.label}`);
 
   if (!found.length && !wide.length) {
@@ -204,7 +316,7 @@ async function checkAll(resource?: vscode.Uri) {
 
   output.appendLine(`bumpscan  (every dependency in ${project.label})`);
   const scan = await withScan("bumpscan: checking every dependency…", (options) =>
-    scanAll({ ...options, cwd: project.cwd }),
+    scheduler.start(project.cwd, options.signal),
   );
   if (!scan) return;
 
@@ -287,6 +399,88 @@ const quickFixes: vscode.CodeActionProvider = {
   },
 };
 
+function codeLensEnabled(): boolean {
+  return vscode.workspace.getConfiguration("bumpscan").get<boolean>("codeLens.enabled", true);
+}
+
+/** The line above each dependency in package.json: what upgrading it does to your code. */
+const packageJsonLenses: vscode.CodeLensProvider = {
+  onDidChangeCodeLenses: scansChanged.event,
+  provideCodeLenses(document) {
+    if (!codeLensEnabled() || document.uri.scheme !== "file") return [];
+    if (document.uri.fsPath.split(/[\\/]/).includes("node_modules")) return [];
+
+    const folder = path.dirname(document.uri.fsPath);
+    const cwd = closestProject(folder, scans.keys()) ?? folder;
+    return dependencyLenses(document.getText(), scans.get(cwd), { cwd }).map((lens) => {
+      const range = new vscode.Range(lens.line, lens.character, lens.line, lens.character);
+      return new vscode.CodeLens(range, {
+        title: lens.title,
+        tooltip: lens.tooltip,
+        // A lens without a command is plain text.
+        command: lens.command?.id ?? "",
+        arguments: lens.command?.args,
+      });
+    });
+  },
+};
+
+function problemsWithKey(key: string): [vscode.Uri, Problem][] {
+  return [...drawn.entries()].flatMap(([uri, problems]) =>
+    problems.filter((problem) => problem.key === key).map((problem) => [vscode.Uri.parse(uri), problem] as [vscode.Uri, Problem]),
+  );
+}
+
+/** The details behind a mark, with the old and new type and a way to every other use. */
+const hovers: vscode.HoverProvider = {
+  provideHover(document, position) {
+    const here = (drawn.get(document.uri.toString()) ?? []).filter(
+      (p) => p.line === position.line && p.startColumn <= position.character && position.character <= p.endColumn,
+    );
+    if (!here.length) return undefined;
+
+    const markdown = new vscode.MarkdownString(
+      here.map((problem) => hoverMarkdown(problem, problemsWithKey(problem.key).length)).join("\n\n---\n\n"),
+      true,
+    );
+    markdown.isTrusted = { enabledCommands: ["bumpscan.showUses"] };
+    const first = here[0]!;
+    return new vscode.Hover(markdown, new vscode.Range(first.line, first.startColumn, first.line, first.endColumn));
+  },
+};
+
+/** Every place that uses one change, to jump between them. */
+async function showUses(key: string) {
+  const uses = problemsWithKey(key);
+  if (!uses.length) return;
+  const picked = await vscode.window.showQuickPick(
+    uses.map(([uri, problem]) => ({
+      label: `${vscode.workspace.asRelativePath(uri)}:${problem.line + 1}`,
+      description: problem.code,
+      uri,
+      problem,
+    })),
+    { placeHolder: `${uses.length} uses of ${uses[0]![1].details.title} (${uses[0]![1].upgrade})` },
+  );
+  if (!picked) return;
+  const { line, startColumn, endColumn } = picked.problem;
+  await vscode.window.showTextDocument(picked.uri, { selection: new vscode.Range(line, startColumn, line, endColumn) });
+}
+
+function updateStatus() {
+  const view = statusView(scans.values(), {
+    showWhenClean: vscode.workspace.getConfiguration("bumpscan").get<boolean>("statusBar.showWhenClean", false),
+  });
+  if (!view.visible) {
+    statusItem.hide();
+    return;
+  }
+  statusItem.text = view.text;
+  statusItem.tooltip = view.tooltip;
+  statusItem.backgroundColor = view.tone ? new vscode.ThemeColor(`statusBarItem.${view.tone}Background`) : undefined;
+  statusItem.show();
+}
+
 /** Marks stay on their lines while the file is edited; a mark on an edited line goes away. */
 function followEdits(event: vscode.TextDocumentChangeEvent) {
   const key = event.document.uri.toString();
@@ -309,6 +503,9 @@ function followEdits(event: vscode.TextDocumentChangeEvent) {
 export function activate(context: vscode.ExtensionContext) {
   diagnostics = vscode.languages.createDiagnosticCollection("bumpscan");
   output = vscode.window.createOutputChannel("bumpscan");
+  statusItem = vscode.window.createStatusBarItem("bumpscan.status", vscode.StatusBarAlignment.Left, 50);
+  statusItem.name = "bumpscan";
+  statusItem.command = "bumpscan.checkAll";
 
   const code = [
     { scheme: "file", language: "typescript" },
@@ -321,17 +518,43 @@ export function activate(context: vscode.ExtensionContext) {
     diagnostics,
     output,
     // `checkOne` also takes a target like `express@5`, for other extensions, tasks and tests.
-    vscode.commands.registerCommand("bumpscan.checkOne", (target?: string | vscode.Uri) => checkOne(target)),
-    vscode.commands.registerCommand("bumpscan.checkAll", (resource?: vscode.Uri) => checkAll(resource)),
+    // A lens passes the project folder too, so a monorepo package is checked from its root.
+    // The explorer passes the selected files as the second argument, which is not a string.
+    vscode.commands.registerCommand("bumpscan.checkOne", (target?: string | vscode.Uri, cwd?: unknown) =>
+      checkOne(target, typeof cwd === "string" ? projectAt(cwd) : undefined),
+    ),
+    vscode.commands.registerCommand("bumpscan.checkAll", (resource?: vscode.Uri | string) =>
+      checkAll(typeof resource === "string" ? vscode.Uri.file(resource) : resource),
+    ),
     vscode.commands.registerCommand("bumpscan.applyRenames", () => applyRenames()),
     vscode.commands.registerCommand("bumpscan.clear", () => clear()),
+    vscode.commands.registerCommand("bumpscan.showUses", (key: string) => showUses(key)),
+    vscode.languages.registerHoverProvider(code, hovers),
+    statusItem,
+    scansChanged.event(updateStatus),
     vscode.languages.registerCodeActionsProvider(code, quickFixes, {
       providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
     }),
     vscode.workspace.onDidChangeTextDocument(followEdits),
+    scansChanged,
+    vscode.languages.registerCodeLensProvider({ scheme: "file", pattern: "**/package.json" }, packageJsonLenses),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("bumpscan")) scansChanged.fire();
+      if (event.affectsConfiguration("bumpscan.autoScan")) scanOnOpen();
+    }),
   );
+
+  const watcher = vscode.workspace.createFileSystemWatcher(DEPENDENCY_FILES);
+  context.subscriptions.push(
+    watcher,
+    watcher.onDidChange(rescanLater),
+    watcher.onDidCreate(rescanLater),
+    { dispose: () => scheduler.dispose() },
+  );
+  scanOnOpen();
 }
 
 export function deactivate() {
+  scheduler.dispose();
   drawn.clear();
 }

@@ -8,6 +8,8 @@ import {
   shiftProblems,
   summarise,
   toProblems,
+  hoverMarkdown,
+  npmUrl,
   type Problem,
   type ScanResult,
 } from "../src/report.js";
@@ -96,6 +98,34 @@ describe("toProblems", () => {
     expect(toProblems(scan({ hits: [risky] }), lineTextOf, false)).toEqual([]);
   });
 
+  it("marks deprecated uses as struck-through hints, even when risky ones are left out", () => {
+    const deprecated = {
+      change: { path: "Express.listen", severity: "deprecated" as const, message: "is now deprecated", fix: "Use serve" },
+      usages: [{ file: "/repo/src/server.ts", line: 8, column: 1, code: "app.listen(3000);" }],
+    };
+    expect(toProblems(scan({ hits: [deprecated] }), lineTextOf)[0]).toMatchObject({ severity: "hint", deprecated: true });
+    expect(toProblems(scan({ hits: [deprecated] }), lineTextOf, false)).toHaveLength(1);
+  });
+
+  it("marks the uses a changelog entry talks about as information", () => {
+    const withNotes = {
+      ...scan({ hits: [] }),
+      changelog: [
+        {
+          version: "5.1.0",
+          text: "`listen()` now returns a promise",
+          mentions: ["listen"],
+          usages: [{ path: "Express.listen", file: "/repo/src/server.ts", line: 8, column: 1, code: "app.listen(3000);" }],
+        },
+        { version: "5.0.0", text: "Dropped Node 16", mentions: [], usages: [] },
+      ],
+    };
+    const problems = toProblems(withNotes, lineTextOf);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ severity: "info", line: 7 });
+    expect(problems[0]!.message).toContain("5.1.0 changelog: `listen()` now returns a promise");
+  });
+
   it("ignores safe changes", () => {
     const safe = {
       change: { path: "Express.new", severity: "safe" as const, message: "new method" },
@@ -148,6 +178,52 @@ describe("toProblems", () => {
   });
 });
 
+describe("hoverMarkdown", () => {
+  const lineTextOf = () => `${"\n".repeat(7)}const id = req.param("id");\n`;
+  it("shows what changed, the old and new type, the fix and a link to every use", () => {
+    const risky = {
+      change: {
+        path: "AxiosRequestConfig.timeout",
+        severity: "maybe" as const,
+        message: "type changed",
+        before: "number",
+        after: "Milliseconds",
+        fix: "make sure your value still fits Milliseconds",
+      },
+      usages: [{ file: "/repo/src/server.ts", line: 8, column: 1, code: "timeout: 5000" }],
+    };
+    const [problem] = toProblems(scan({ hits: [risky] }), lineTextOf);
+    expect(problem).toMatchObject({ packageName: "express", toVersion: "5.2.1", code: "timeout: 5000" });
+
+    const text = hoverMarkdown(problem!, 3);
+    expect(text).toContain("**bumpscan** · [express 4.22.3 → 5.2.1](https://www.npmjs.com/package/express/v/5.2.1)");
+    expect(text).toContain("$(warning) `AxiosRequestConfig.timeout` type changed");
+    expect(text).toContain("```ts\n// before\nnumber\n// after\nMilliseconds\n```");
+    expect(text).toContain("$(lightbulb) make sure your value still fits Milliseconds");
+    const link = /\[Show every use \(3\)\]\(command:bumpscan\.showUses\?(.+)\)/.exec(text);
+    expect(JSON.parse(decodeURIComponent(link![1]!))).toEqual([problem!.key]);
+  });
+
+  it("leaves out the link when there is only one use", () => {
+    const [problem] = toProblems(scan({ hits: [removedParam] }), lineTextOf);
+    expect(hoverMarkdown(problem!, 1)).not.toContain("Show every use");
+  });
+
+  it("gives every use of one change the same key, and different changes different keys", () => {
+    const two = { ...removedParam, usages: [removedParam.usages[0]!, { ...removedParam.usages[0]!, line: 9 }] };
+    const other = { change: { ...removedParam.change, path: "Response.sendfile" }, usages: removedParam.usages };
+    const keys = toProblems(scan({ hits: [two, other] }), lineTextOf).map((p) => p.key);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+});
+
+describe("npmUrl", () => {
+  it("links to the exact version, scoped packages too", () => {
+    expect(npmUrl("@tanstack/query", "5.0.0")).toBe("https://www.npmjs.com/package/@tanstack/query/v/5.0.0");
+  });
+});
+
 describe("shiftProblems", () => {
   const at = (line: number): Problem => ({
     file: "/a.ts",
@@ -156,6 +232,12 @@ describe("shiftProblems", () => {
     endColumn: 1,
     severity: "error",
     message: `line ${line}`,
+    packageName: "demo",
+    toVersion: "2.0.0",
+    upgrade: "demo 1.0.0 → 2.0.0",
+    key: "demo@2.0.0|change:a",
+    details: { title: "a", message: "was removed" },
+    code: "",
   });
 
   it("drops the mark on a line that was edited and leaves the rest", () => {

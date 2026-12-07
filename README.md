@@ -70,6 +70,8 @@ The last line is the point: **172 changes, 6 that matter to you.**
 | Type changes | `string` → `string \| number` |
 | Switch to ESM-only | `require("chalk")` stops working |
 | Higher minimum Node version | now needs Node 18+ |
+| Newly `@deprecated` APIs you use | `res.sendfile()` still works, but is marked for removal |
+| Breaking entries in the changelog | "`timeout` is now per retry", next to the lines that set `timeout` |
 
 Packages without their own types are read from `@types/*`, so express, lodash and
 friends work too:
@@ -87,13 +89,36 @@ Breaks your code (3)
        src/server.ts:7:3  res.sendfile(`/data/${id}.json`);
 ```
 
+### Deprecations and the changelog
+
+Types only show what *compiles*. Two more checks cover what they can't:
+
+- **Deprecations.** Anything you use that the new version marks `@deprecated` is listed
+  under *Deprecated, will likely break later*, with the tag's advice as the fix. It works
+  today, but the next major will probably remove it.
+- **The changelog.** When the new version ships a `CHANGELOG.md` (or `HISTORY.md`,
+  `CHANGES.md`), bumpscan reads the entries marked as breaking for every release between
+  yours and the target. Entries that name something your code uses are listed first, with
+  the lines. That is how behavior changes show up: a new default, a different error, a
+  unit that changed.
+
+```
+From the changelog (5)
+  📝 1.0.0  Removed incorrect argument for NetworkError constructor
+  📝 1.8.0  code relying on the above will now combine the URLs instead of prefer request URL
+  📝 1.21.0  Header Defaults: Only plain objects, null-prototype maps, and compatible `AxiosHeaders`…
+```
+
+Neither ever counts as breaking, so `--ci` only fails on code that will stop compiling.
+
 ## How it works
 
 1. Finds the version you use now (from `node_modules` or `package.json`).
 2. Downloads the old and new versions from npm.
-3. Compares their type files (`.d.ts`) to find what was removed, renamed or changed.
-4. Scans your code for every place that uses those things.
-5. Prints the file, the line and the fix.
+3. Compares their type files (`.d.ts`) to find what was removed, renamed, changed or deprecated.
+4. Reads the new version's changelog for the breaking entries in between.
+5. Scans your code for every place that uses those things.
+6. Prints the file, the line and the fix.
 
 No AI, no server, no account. Everything runs on your machine.
 
@@ -167,9 +192,11 @@ old one is read from the title. `--from` sets it by hand.
 ## VS Code extension
 
 The same checks inside the editor: the lines an upgrade breaks are underlined in red,
-with the fix in the tooltip, and renames are one click on the lightbulb. Nothing else to
-install: the CLI is built in. Search for **bumpscan** in the Extensions view, or see
-[`extension/`](./extension).
+with the old and new type and the fix in the hover, and renames are one click on the
+lightbulb. Above each dependency in `package.json` it shows what upgrading does to your
+code (`2.0.0 available · 3 breaking`), it checks again by itself when `package.json` or the
+lockfile changes, and the status bar keeps the count. Nothing else to install: the CLI is
+built in. Search for **bumpscan** in the Extensions view, or see [`extension/`](./extension).
 
 ```
 Ctrl+Shift+P → bumpscan: Check one dependency upgrade…
@@ -191,6 +218,10 @@ Ctrl+Shift+P → bumpscan: Fix every rename it found
 - [x] Monorepo support (npm, yarn and pnpm workspaces)
 - [x] `--fix` that renames things in your code for you
 - [x] VS Code extension
+- [x] Deprecation warnings
+- [x] Breaking entries from the changelog
+- [x] Upgrade results above each dependency in `package.json`, rescanned when it changes
+- [ ] The newest version that is safe for your code
 - [ ] Website
 
 ## Develop

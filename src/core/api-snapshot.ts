@@ -29,6 +29,8 @@ export interface Param {
 export interface Signature {
   params: Param[];
   returns: string;
+  /** Set when this overload is marked `@deprecated`: the tag's text, or "" when it has none. */
+  deprecated?: string;
 }
 
 export interface ApiEntry {
@@ -41,6 +43,11 @@ export interface ApiEntry {
   type?: string;
   optional?: boolean;
   signatures?: Signature[];
+  /**
+   * Set when the entry is marked `@deprecated`: the tag's text, or "" when it has none.
+   * Functions and methods record it per overload instead, in their signatures.
+   */
+  deprecated?: string;
 }
 
 /** Type text as written, with spacing and separators normalised so formatting changes don't count. */
@@ -61,6 +68,27 @@ function isDefaultLib(file: { getBaseName(): string }): boolean {
   return /^lib\..*\.d\.ts$/.test(file.getBaseName());
 }
 
+/**
+ * The `@deprecated` tag on a declaration: its text, "" when it has none, or undefined
+ * when there is no tag. A variable's comment sits on its `const`/`let` statement.
+ */
+export function deprecationOf(node: Node): string | undefined {
+  const host = Node.isVariableDeclaration(node) ? (node.getVariableStatement() ?? node) : node;
+  if (!Node.isJSDocable(host)) return undefined;
+  for (const doc of host.getJsDocs()) {
+    for (const tag of doc.getTags()) {
+      if (tag.getTagName() === "deprecated") return (tag.getCommentText() ?? "").replace(/\s+/g, " ").trim();
+    }
+  }
+  return undefined;
+}
+
+/** `{ deprecated }` when the node is deprecated, `{}` otherwise, so entries stay free of empty keys. */
+function deprecatedField(node: Node): { deprecated?: string } {
+  const text = deprecationOf(node);
+  return text === undefined ? {} : { deprecated: text };
+}
+
 type SignatureLike = Node & {
   getParameters(): ParameterDeclaration[];
   getReturnTypeNode(): TypeNode | undefined;
@@ -79,6 +107,7 @@ function signature(node: SignatureLike): Signature {
       rest: p.isRestParameter(),
     })),
     returns: typeText(node.getReturnTypeNode()),
+    ...deprecatedField(node),
   };
 }
 
@@ -100,10 +129,11 @@ class Collector {
     if (this.seen.has(decl)) return;
     this.seen.add(decl);
     const path = parent ? `${parent}.${name}` : name;
-    const base = { path, name, parent };
+    const base = { path, name, parent, ...deprecatedField(decl) };
 
     if (Node.isFunctionDeclaration(decl)) {
-      this.add({ ...base, kind: "function", signatures: [signature(decl)] });
+      // Overloads carry their own `@deprecated`, in their signatures.
+      this.add({ path, name, parent, kind: "function", signatures: [signature(decl)] });
     } else if (Node.isClassDeclaration(decl)) {
       this.add({ ...base, kind: "class" });
       this.members(decl.getMembers(), path);
@@ -129,6 +159,7 @@ class Collector {
           parent: path,
           kind: "enum-member",
           type: typeText(member.getInitializer()),
+          ...deprecatedField(member),
         });
       }
     } else if (Node.isVariableDeclaration(decl)) {
@@ -190,7 +221,9 @@ class Collector {
       if (Node.isModifierable(member) && member.hasModifier("private")) continue;
       if (Node.hasName(member) && member.getName().startsWith("#")) continue;
 
-      const at = (name: string) => ({ path: `${parent}.${name}`, name, parent });
+      const at = (name: string) => ({ path: `${parent}.${name}`, name, parent, ...deprecatedField(member) });
+      // Methods and constructors carry `@deprecated` per overload, in their signatures.
+      const callable = (name: string) => ({ path: `${parent}.${name}`, name, parent });
 
       if (Node.isPropertySignature(member) || Node.isPropertyDeclaration(member)) {
         this.add({
@@ -203,15 +236,15 @@ class Collector {
         this.add({ ...at(member.getName()), kind: "property", type: typeText(member.getReturnTypeNode()) });
       } else if (Node.isMethodSignature(member) || Node.isMethodDeclaration(member)) {
         this.add({
-          ...at(member.getName()),
+          ...callable(member.getName()),
           kind: "method",
           optional: member.hasQuestionToken(),
           signatures: [signature(member)],
         });
       } else if (Node.isConstructorDeclaration(member) || Node.isConstructSignatureDeclaration(member)) {
-        this.add({ ...at("constructor"), kind: "constructor", signatures: [signature(member)] });
+        this.add({ ...callable("constructor"), kind: "constructor", signatures: [signature(member)] });
       } else if (Node.isCallSignatureDeclaration(member)) {
-        this.add({ ...at("(call)"), kind: "method", signatures: [signature(member)] });
+        this.add({ ...callable("(call)"), kind: "method", signatures: [signature(member)] });
       }
     }
   }

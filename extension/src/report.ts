@@ -4,6 +4,8 @@
  */
 
 export interface Usage {
+  /** Path into the package API, e.g. `AxiosRequestConfig.timeout`. */
+  path?: string;
   file: string;
   /** 1-based, as the CLI reports it. */
   line: number;
@@ -16,8 +18,11 @@ export interface Usage {
 
 export interface Change {
   path: string;
-  severity: "breaking" | "maybe" | "safe";
+  severity: "breaking" | "maybe" | "deprecated" | "safe";
   message: string;
+  /** The old and new type, when the type changed. */
+  before?: string;
+  after?: string;
   fix?: string;
   /** The new name, when this is a plain rename. */
   renamedTo?: string;
@@ -28,11 +33,21 @@ export interface Hit {
   usages: Usage[];
 }
 
+/** A breaking entry from the package's changelog, with the uses it talks about. */
+export interface ChangelogNote {
+  version: string;
+  text: string;
+  mentions: string[];
+  usages: Usage[];
+}
+
 export interface ScanResult {
   from: { name: string; version: string };
   to: { name: string; version: string };
   hits: Hit[];
   unusedChanges: unknown[];
+  /** Absent from CLIs older than 0.3. */
+  changelog?: ChangelogNote[];
   filesScanned: number;
   typesMissingIn?: string;
 }
@@ -43,6 +58,8 @@ export interface DependencyResult {
   to?: string;
   breaking: number;
   risky: number;
+  /** Absent from CLIs older than 0.3. */
+  deprecated?: number;
   error?: string;
 }
 
@@ -57,8 +74,21 @@ export interface Problem {
   line: number;
   startColumn: number;
   endColumn: number;
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "info" | "hint";
   message: string;
+  /** Drawn struck through: the code still works, but the API is marked for removal. */
+  deprecated?: boolean;
+  /** The package and the version the upgrade goes to, for the link to npm. */
+  packageName: string;
+  toVersion: string;
+  /** `axios 1.7.9 → 2.0.0`. */
+  upgrade: string;
+  /** The same for every use of one change, so "Show every use" can find them all. */
+  key: string;
+  /** What changed, for the hover. */
+  details: { title: string; message: string; before?: string; after?: string; fix?: string };
+  /** The line of code, trimmed, as the CLI read it. */
+  code: string;
   /** Set when the marked text can simply be renamed, which the Quick Fix offers. */
   rename?: { from: string; to: string };
 }
@@ -103,6 +133,17 @@ export function problemMessage(scan: ScanResult, change: Change): string {
   return `${change.path}: ${change.message} (${upgrade})${fix}`;
 }
 
+/** What every problem from one scan shares. */
+function common(scan: ScanResult, key: string, usage: Usage) {
+  return {
+    packageName: scan.to.name,
+    toVersion: scan.to.version,
+    upgrade: `${scan.to.name} ${scan.from.version} → ${scan.to.version}`,
+    key: `${scan.to.name}@${scan.to.version}|${key}`,
+    code: usage.code,
+  };
+}
+
 /** Where to draw one usage: the exact name the CLI matched, or the best guess from the line. */
 function place(usage: Usage, text: string, name: string) {
   if (usage.nameRange) {
@@ -132,19 +173,46 @@ export function toProblems(scan: ScanResult, textOf: (file: string) => string, i
     for (const usage of hit.usages) {
       const spot = place(usage, withoutBom(textOf(usage.file)), name);
       const to = hit.change.renamedTo;
+      const { path, message, before, after, fix } = hit.change;
       problems.push({
+        ...common(scan, `change:${path}`, usage),
         file: usage.file,
         line: spot.line,
         startColumn: spot.startColumn,
         endColumn: spot.endColumn,
-        severity: hit.change.severity === "breaking" ? "error" : "warning",
+        severity: hit.change.severity === "breaking" ? "error" : hit.change.severity === "maybe" ? "warning" : "hint",
+        ...(hit.change.severity === "deprecated" ? { deprecated: true } : {}),
+        details: { title: path, message, before, after, fix },
         message: problemMessage(scan, hit.change),
         // Only offered when the marked text is exactly the old name, as `--fix` does.
         ...(to && spot.exact === name ? { rename: { from: name, to } } : {}),
       });
     }
   }
+
+  // Changelog entries that mention something this line uses: a behavior change the types can't show.
+  for (const note of scan.changelog ?? []) {
+    for (const usage of note.usages) {
+      const segments = (usage.path ?? "").split(".");
+      const name = note.mentions.find((m) => segments.includes(m)) ?? segments.at(-1) ?? "";
+      const spot = place(usage, withoutBom(textOf(usage.file)), name);
+      problems.push({
+        ...common(scan, `changelog:${note.version}:${note.text}`, usage),
+        file: usage.file,
+        line: spot.line,
+        startColumn: spot.startColumn,
+        endColumn: spot.endColumn,
+        severity: "info",
+        details: { title: `changelog ${note.version}`, message: note.text },
+        message: changelogMessage(scan, note),
+      });
+    }
+  }
   return problems;
+}
+
+export function changelogMessage(scan: ScanResult, note: ChangelogNote): string {
+  return `${scan.to.name} ${note.version} changelog: ${note.text}`;
 }
 
 /** One edit to a document, in the editor's 0-based lines. */
@@ -212,4 +280,44 @@ export function dependencyItems(scan: ProjectScan): { label: string; detail: str
       detail: `could not check: ${result.error}`,
     })),
   ];
+}
+
+/** The package's page on npm, at the version the upgrade goes to. */
+export function npmUrl(name: string, version: string): string {
+  return `https://www.npmjs.com/package/${name}/v/${encodeURIComponent(version)}`;
+}
+
+/** Backticks inside inline code would end it early. */
+function inlineCode(text: string): string {
+  const fence = text.includes("`") ? "``" : "`";
+  return `${fence}${text.length > 160 ? `${text.slice(0, 159)}…` : text}${fence}`;
+}
+
+const ICONS: Record<Problem["severity"], string> = {
+  error: "$(error)",
+  warning: "$(warning)",
+  info: "$(book)",
+  hint: "$(history)",
+};
+
+/**
+ * The hover for a marked name, as Markdown: what changed, the old and new type, the fix,
+ * and a link listing every use of the same change. `uses` counts them across the project.
+ */
+export function hoverMarkdown(problem: Problem, uses: number): string {
+  const { title, message, before, after, fix } = problem.details;
+  const lines = [
+    `**bumpscan** · [${problem.upgrade}](${npmUrl(problem.packageName, problem.toVersion)})`,
+    "",
+    `${ICONS[problem.severity]} ${problem.key.includes("|changelog:") ? `**${title}**:` : inlineCode(title)} ${message}`,
+  ];
+  if (before !== undefined && after !== undefined) {
+    lines.push("", "```ts", `// before`, before, `// after`, after, "```");
+  }
+  if (fix) lines.push("", `$(lightbulb) ${fix}`);
+  if (uses > 1) {
+    const args = encodeURIComponent(JSON.stringify([problem.key]));
+    lines.push("", `[Show every use (${uses})](command:bumpscan.showUses?${args})`);
+  }
+  return lines.join("\n");
 }

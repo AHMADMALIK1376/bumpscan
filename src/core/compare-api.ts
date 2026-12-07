@@ -1,12 +1,15 @@
 import type { ApiEntry, ApiSnapshot, Signature } from "./api-snapshot.js";
 
 
-/** breaking: code that used this will stop compiling. maybe: it might. safe: nothing to do. */
-export type Severity = "breaking" | "maybe" | "safe";
+/**
+ * breaking: code that used this will stop compiling. maybe: it might.
+ * deprecated: still works, but is marked for removal. safe: nothing to do.
+ */
+export type Severity = "breaking" | "maybe" | "deprecated" | "safe";
 
 export interface ApiChange {
   path: string;
-  kind: "removed" | "added" | "changed" | "renamed";
+  kind: "removed" | "added" | "changed" | "renamed" | "deprecated";
   severity: Severity;
   message: string;
   before?: string;
@@ -17,7 +20,7 @@ export interface ApiChange {
   renamedTo?: string;
 }
 
-const SEVERITY_ORDER: Record<Severity, number> = { breaking: 0, maybe: 1, safe: 2 };
+const SEVERITY_ORDER: Record<Severity, number> = { breaking: 0, maybe: 1, deprecated: 2, safe: 3 };
 
 /** Kinds whose members users build themselves, e.g. an options object passed to a function. */
 const SHAPE_KINDS = new Set(["interface", "type"]);
@@ -38,6 +41,19 @@ export function formatSignature(sig: Signature, withNames = true): string {
     return `${name}${p.type}`;
   });
   return `(${params.join(", ")}) => ${sig.returns}`;
+}
+
+/**
+ * Whether an entry is deprecated: the `@deprecated` text ("" when the tag has none), or
+ * undefined when it is not. A function or method counts only when every overload is,
+ * since without type checking we can't tell which overload a call picks.
+ */
+export function deprecationText(entry: ApiEntry): string | undefined {
+  if (entry.signatures?.length) {
+    if (!entry.signatures.every((s) => s.deprecated !== undefined)) return undefined;
+    return [...new Set(entry.signatures.map((s) => s.deprecated).filter(Boolean))].join(" ");
+  }
+  return entry.deprecated;
 }
 
 /** What an entry looks like, ignoring its name. Two entries with the same fingerprint are likely a rename. */
@@ -258,6 +274,18 @@ export function compareApi(before: ApiSnapshot, after: ApiSnapshot): ApiChange[]
     const parentKind = entry.parent ? before.get(entry.parent)?.kind : undefined;
     const change = compareEntry(entry, next, parentKind);
     if (change) changes.push(change);
+
+    // Still there, but marked for removal: worth knowing before the next major removes it.
+    const deprecation = deprecationText(next);
+    if (deprecationText(entry) === undefined && deprecation !== undefined) {
+      changes.push({
+        path,
+        kind: "deprecated",
+        severity: "deprecated",
+        message: "is now deprecated",
+        ...(deprecation ? { fix: deprecation } : {}),
+      });
+    }
   }
 
   return changes.sort(

@@ -40,6 +40,18 @@ exports.run = async function run() {
   }
   say("commands registered");
 
+  // 0. Before any scan, package.json offers one on its dependencies section.
+  const packageJson = vscode.Uri.file(path.join(vscode.workspace.workspaceFolders[0].uri.fsPath, "package.json"));
+  // The command only works on a file the editor has open.
+  await vscode.workspace.openTextDocument(packageJson);
+  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", packageJson);
+  const lensTitles = lenses.map((lens) => lens.command && lens.command.title);
+  assert.ok(
+    lensTitles.includes("$(search) bumpscan: check for upgrades that break your code"),
+    `package.json lenses: ${lensTitles.join(" | ")}`,
+  );
+  say("package.json offers a check");
+
   // 1. A removal: the lines that break are marked, on the name itself.
   // Not awaited: the command waits for the result notification to be dismissed.
   void vscode.commands.executeCommand("bumpscan.checkOne", "express@5");

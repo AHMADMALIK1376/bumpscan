@@ -10,6 +10,7 @@ import {
   type FetchedPackage,
 } from "./core/fetch-package.js";
 import { hasUnresolvedImports, locateTypes } from "./core/locate-types.js";
+import { mentions, readBreakingEntries, type ChangelogEntry } from "./core/changelog.js";
 import { inParallel, listDependencies } from "./core/dependencies.js";
 import { comparePackages } from "./core/package-changes.js";
 import { parseTarget } from "./core/parse-target.js";
@@ -25,6 +26,7 @@ export { fetchDependencies } from "./core/fetch-package.js";
 export { comparePackageJson, allowsRequire } from "./core/package-changes.js";
 export { findUsages, loadSourceFiles, type Usage } from "./core/scan-code.js";
 export { listDependencies, inParallel, type Dependency } from "./core/dependencies.js";
+export { breakingEntries, findChangelog, mentions, type ChangelogEntry } from "./core/changelog.js";
 
 export interface PackageSide extends FetchedPackage {
   /** Main `.d.ts` file, if types were found. */
@@ -43,6 +45,15 @@ export interface UpgradeReport extends UpgradePlan {
   changes: ApiChange[];
   /** Set when a version ships no types, so only package.json could be compared. */
   typesMissingIn?: string;
+  /** Breaking entries from the new version's changelog, for the versions in between. */
+  changelog: ChangelogEntry[];
+}
+
+/** A changelog entry, with the places in your code that use what it talks about. */
+export interface ChangelogNote extends ChangelogEntry {
+  /** Names from the package that the entry mentions and your code uses. */
+  mentions: string[];
+  usages: Usage[];
 }
 
 /** A change together with the places in the project that use it. */
@@ -56,6 +67,8 @@ export interface ScanResult extends UpgradeReport {
   hits: Hit[];
   /** Changes nothing in your code touches. */
   unusedChanges: ApiChange[];
+  /** The changelog's breaking entries, the ones that mention what you use first. */
+  changelog: ChangelogNote[];
   filesScanned: number;
 }
 
@@ -133,16 +146,39 @@ async function completeTypes(pkg: FetchedPackage, entry: string): Promise<string
 
 /** Step 2: compare package.json and the public API of the two versions. */
 export async function compareUpgrade(plan: UpgradePlan): Promise<UpgradeReport> {
-  if (plan.from.version === plan.to.version) return { ...plan, changes: [] };
+  if (plan.from.version === plan.to.version) return { ...plan, changes: [], changelog: [] };
 
-  const packageChanges = await comparePackages(plan.from.dir, plan.to.dir);
+  // Only the new version's changelog lists the releases in between.
+  const [packageChanges, changelog] = await Promise.all([
+    comparePackages(plan.from.dir, plan.to.dir),
+    readBreakingEntries(plan.to.dir, plan.from.version, plan.to.version),
+  ]);
   if (!plan.from.types || !plan.to.types) {
     const typesMissingIn = !plan.from.types ? plan.from.version : plan.to.version;
-    return { ...plan, changes: packageChanges, typesMissingIn };
+    return { ...plan, changes: packageChanges, typesMissingIn, changelog };
   }
 
   const apiChanges = compareApi(snapshotApi(plan.from.types), snapshotApi(plan.to.types));
-  return { ...plan, changes: [...packageChanges, ...apiChanges] };
+  return { ...plan, changes: [...packageChanges, ...apiChanges], changelog };
+}
+
+/**
+ * Pairs each changelog entry with the uses it talks about. `AxiosRequestConfig.timeout`
+ * is matched by either of its names, so an entry about `timeout` finds every use of it.
+ */
+export function matchChangelog(entries: ChangelogEntry[], usages: Usage[]): ChangelogNote[] {
+  const names = new Map<string, Usage[]>();
+  for (const usage of usages) {
+    for (const name of usage.path.split(".")) names.set(name, [...(names.get(name) ?? []), usage]);
+  }
+
+  const notes = entries.map((entry) => {
+    const named = [...names.keys()].filter((name) => mentions(entry.text, name));
+    const found = new Set(named.flatMap((name) => names.get(name)!));
+    return { ...entry, mentions: named, usages: usages.filter((usage) => found.has(usage)) };
+  });
+  // The ones about your code first; otherwise keep the changelog's order.
+  return [...notes.filter((n) => n.usages.length), ...notes.filter((n) => !n.usages.length)];
 }
 
 /**
@@ -167,7 +203,8 @@ export function scanProject(report: UpgradeReport, cwd: string, files = loadSour
     else unusedChanges.push(change);
   }
 
-  return { ...report, hits, unusedChanges, filesScanned: files.length };
+  const changelog = matchChangelog(report.changelog ?? [], usages);
+  return { ...report, hits, unusedChanges, changelog, filesScanned: files.length };
 }
 
 /** One dependency's outcome in a whole-project scan. */
@@ -178,6 +215,8 @@ export interface DependencyResult {
   to?: string;
   breaking: number;
   risky: number;
+  /** Things your code uses that the new version marks `@deprecated`. */
+  deprecated: number;
   /** Set when this dependency could not be checked. */
   error?: string;
   result?: ScanResult;
@@ -209,6 +248,7 @@ export async function scanAllDependencies(
           to: versions.toVersion,
           breaking: 0,
           risky: 0,
+          deprecated: 0,
         };
         options.onDone?.(upToDate);
         return upToDate;
@@ -224,6 +264,7 @@ export async function scanAllDependencies(
         to: plan.to.version,
         breaking: result.hits.filter((h) => h.change.severity === "breaking").length,
         risky: result.hits.filter((h) => h.change.severity === "maybe").length,
+        deprecated: result.hits.filter((h) => h.change.severity === "deprecated").length,
         result,
       };
     } catch (error) {
@@ -232,6 +273,7 @@ export async function scanAllDependencies(
         dev: dependency.dev,
         breaking: 0,
         risky: 0,
+        deprecated: 0,
         error: error instanceof Error ? error.message : String(error),
       };
     }
