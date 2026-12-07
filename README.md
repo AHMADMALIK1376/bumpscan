@@ -166,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: AHMADMALIK1376/bumpscan@v0.2.0
+      - uses: AHMADMALIK1376/bumpscan@v0.3.0
         # with:
         #   fail-on-breaking: "true"   # block the merge instead of just commenting
 ```

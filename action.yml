@@ -61,7 +61,7 @@ runs:
         # (this repository) it sees a matching package, skips the download, and then
         # cannot find the command.
         cd "$RUNNER_TEMP"
-        npx --yes bumpscan@0.2.0 "${args[@]}"
+        npx --yes bumpscan@0.3.0 "${args[@]}"
 
     - if: steps.scan.outputs.markdown != '' && inputs.comment == 'true' && github.event_name == 'pull_request'
       uses: actions/github-script@v7
