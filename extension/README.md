@@ -22,9 +22,38 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type "bumpscan", or right-clic
 | **bumpscan: Fix every rename it found** | Renames every use of a renamed export in one undoable edit |
 | **bumpscan: Clear results** | Removes the marks from your code |
 
-Breaking changes appear as **red errors**, risky ones as **yellow warnings**, both in the
-Problems panel. Changes that affect the whole project, such as a package going ESM-only or
-needing a newer Node, are shown as a notification, since they belong to no single line.
+Breaking changes appear as **red errors**, risky ones as **yellow warnings**, uses of APIs
+that became `@deprecated` as **struck-through hints**, and code that a breaking changelog
+entry talks about as **information**, all in the Problems panel. Each one links to the
+version on npm, and you can filter the panel by package. Changes that affect the whole
+project, such as a package going ESM-only or needing a newer Node, are shown as a
+notification, since they belong to no single line.
+
+## Right in package.json
+
+Above each dependency, bumpscan says what upgrading it does to your code:
+
+```jsonc
+  // ✖ bumpscan: 1 upgrade would break your code, 1 safe
+  "dependencies": {
+    // 2.0.0 available · ✖ 3 breaking · ⚠ 1 risky
+    "axios": "^1.7.9",
+    // 6.0.0 available · ✔ safe for your code
+    "chalk": "^5.6.2",
+```
+
+Click one to see the lines it breaks. Dependencies that are up to date get nothing, so the
+file stays clean. Before the first check, the line above `"dependencies"` offers one.
+
+When `package.json` or a lockfile changes (you edit it, or `npm install` runs), bumpscan
+checks again in the background, a couple of seconds after the last change. Background
+checks never open popups, and a new one cancels the one still running.
+
+## Hover and status bar
+
+Hover a marked name to see what changed, the old and new type, the fix, and **Show every
+use**, which lists every line that uses the same change. The status bar shows the total
+(`✖ 3 breaking ⚠ 1 risky`), spins while a check runs, and checks again when clicked.
 
 ## Quick fixes for renames
 
@@ -63,6 +92,9 @@ It needs to reach the npm registry, to download the two versions being compared.
 | Setting | Default | Meaning |
 |---|---|---|
 | `bumpscan.includeRisky` | `true` | Also mark changes that *might* break your code |
+| `bumpscan.codeLens.enabled` | `true` | Show upgrade results above each dependency in `package.json` |
+| `bumpscan.autoScan` | `onSave` | Check again when `package.json` or a lockfile changes; `onOpenAndSave` also checks when a project opens; `off` only when you ask |
+| `bumpscan.statusBar.showWhenClean` | `false` | Keep the status bar item when nothing breaks |
 
 ## Privacy
 

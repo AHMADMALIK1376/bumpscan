@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Results in package.json**: above each dependency, what upgrading it does to your code
+  (`2.0.0 available · 3 breaking · 1 risky`, or `safe for your code`). Click to see the
+  lines. Up-to-date dependencies get nothing. Works in monorepos and can be turned off
+  with `bumpscan.codeLens.enabled`.
+- **Checks again by itself** when `package.json` or a lockfile changes, in the background,
+  without popups. Changes close together become one check, and a new check cancels the
+  one still running. Set `bumpscan.autoScan` to `onOpenAndSave` to also check when a
+  project opens, or `off`.
+- **Hover** a marked name for the old and new type, the fix, a link to the version on npm,
+  and **Show every use** of the same change.
+- **Status bar** count of what breaks, summed over your projects, with a spinner while
+  checking.
+- **Deprecations**: uses of APIs that became `@deprecated` are drawn struck through, as hints.
+- **Changelog**: code that a breaking changelog entry talks about is marked as information,
+  and every entry is listed in the bumpscan output.
+- Problems panel entries link to the package's version on npm.
+
 ## 0.1.1
 
 - A new icon that says what the extension does: a package bumped up a version, and the
