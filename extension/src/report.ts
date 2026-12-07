@@ -55,6 +55,8 @@ export interface DependencyResult {
   to?: string;
   breaking: number;
   risky: number;
+  /** Absent from CLIs older than 0.3. */
+  deprecated?: number;
   error?: string;
 }
 

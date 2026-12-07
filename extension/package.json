@@ -38,7 +38,10 @@
     "vscode": "^1.95.0"
   },
   "main": "./out/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "workspaceContains:package.json",
+    "onLanguage:json"
+  ],
   "contributes": {
     "commands": [
       {
@@ -89,6 +92,11 @@
           "type": "boolean",
           "default": true,
           "description": "Also mark changes that might break your code, not only the ones that will."
+        },
+        "bumpscan.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show above each dependency in package.json what upgrading it would do to your code."
         }
       }
     }
