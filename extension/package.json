@@ -63,6 +63,11 @@
         "command": "bumpscan.clear",
         "title": "Clear results",
         "category": "bumpscan"
+      },
+      {
+        "command": "bumpscan.showUses",
+        "title": "Show every use of this change",
+        "category": "bumpscan"
       }
     ],
     "menus": {
@@ -70,6 +75,10 @@
         {
           "command": "bumpscan.applyRenames",
           "when": "bumpscan.hasRenames"
+        },
+        {
+          "command": "bumpscan.showUses",
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -112,6 +121,11 @@
             "Only check when you ask."
           ],
           "description": "When bumpscan checks your dependencies by itself. Checks run in the background and never open popups."
+        },
+        "bumpscan.statusBar.showWhenClean": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep the bumpscan item in the status bar when no upgrade touches your code, instead of hiding it."
         }
       }
     }

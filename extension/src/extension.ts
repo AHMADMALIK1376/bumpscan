@@ -4,6 +4,8 @@ import path from "node:path";
 import * as vscode from "vscode";
 import {
   dependencyItems,
+  hoverMarkdown,
+  npmUrl,
   projectWideChanges,
   shiftProblems,
   summarise,
@@ -16,9 +18,11 @@ import {
 import { closestProject, dependencyLenses, latestScan, type ScanState } from "./lenses.js";
 import { Cancelled, scanAll, scanOne, type RunOptions } from "./run.js";
 import { Scheduler } from "./schedule.js";
+import { statusView } from "./status.js";
 
 let diagnostics: vscode.DiagnosticCollection;
 let output: vscode.OutputChannel;
+let statusItem: vscode.StatusBarItem;
 
 /** What is drawn in each file, keyed by URI. The one place marks and quick fixes are read from. */
 const drawn = new Map<string, Problem[]>();
@@ -188,6 +192,12 @@ function toDiagnostic(problem: Problem): vscode.Diagnostic {
   }[problem.severity];
   const diagnostic = new vscode.Diagnostic(range, problem.message, severity);
   diagnostic.source = "bumpscan";
+  // Shown next to the message in the Problems panel; it links to the version on npm and
+  // lets the panel's filter pick out one package.
+  diagnostic.code = {
+    value: `${problem.packageName}@${problem.toVersion}`,
+    target: vscode.Uri.parse(npmUrl(problem.packageName, problem.toVersion)),
+  };
   if (problem.deprecated) diagnostic.tags = [vscode.DiagnosticTag.Deprecated];
   return diagnostic;
 }
@@ -415,6 +425,62 @@ const packageJsonLenses: vscode.CodeLensProvider = {
   },
 };
 
+function problemsWithKey(key: string): [vscode.Uri, Problem][] {
+  return [...drawn.entries()].flatMap(([uri, problems]) =>
+    problems.filter((problem) => problem.key === key).map((problem) => [vscode.Uri.parse(uri), problem] as [vscode.Uri, Problem]),
+  );
+}
+
+/** The details behind a mark, with the old and new type and a way to every other use. */
+const hovers: vscode.HoverProvider = {
+  provideHover(document, position) {
+    const here = (drawn.get(document.uri.toString()) ?? []).filter(
+      (p) => p.line === position.line && p.startColumn <= position.character && position.character <= p.endColumn,
+    );
+    if (!here.length) return undefined;
+
+    const markdown = new vscode.MarkdownString(
+      here.map((problem) => hoverMarkdown(problem, problemsWithKey(problem.key).length)).join("\n\n---\n\n"),
+      true,
+    );
+    markdown.isTrusted = { enabledCommands: ["bumpscan.showUses"] };
+    const first = here[0]!;
+    return new vscode.Hover(markdown, new vscode.Range(first.line, first.startColumn, first.line, first.endColumn));
+  },
+};
+
+/** Every place that uses one change, to jump between them. */
+async function showUses(key: string) {
+  const uses = problemsWithKey(key);
+  if (!uses.length) return;
+  const picked = await vscode.window.showQuickPick(
+    uses.map(([uri, problem]) => ({
+      label: `${vscode.workspace.asRelativePath(uri)}:${problem.line + 1}`,
+      description: problem.code,
+      uri,
+      problem,
+    })),
+    { placeHolder: `${uses.length} uses of ${uses[0]![1].details.title} (${uses[0]![1].upgrade})` },
+  );
+  if (!picked) return;
+  const { line, startColumn, endColumn } = picked.problem;
+  await vscode.window.showTextDocument(picked.uri, { selection: new vscode.Range(line, startColumn, line, endColumn) });
+}
+
+function updateStatus() {
+  const view = statusView(scans.values(), {
+    showWhenClean: vscode.workspace.getConfiguration("bumpscan").get<boolean>("statusBar.showWhenClean", false),
+  });
+  if (!view.visible) {
+    statusItem.hide();
+    return;
+  }
+  statusItem.text = view.text;
+  statusItem.tooltip = view.tooltip;
+  statusItem.backgroundColor = view.tone ? new vscode.ThemeColor(`statusBarItem.${view.tone}Background`) : undefined;
+  statusItem.show();
+}
+
 /** Marks stay on their lines while the file is edited; a mark on an edited line goes away. */
 function followEdits(event: vscode.TextDocumentChangeEvent) {
   const key = event.document.uri.toString();
@@ -437,6 +503,9 @@ function followEdits(event: vscode.TextDocumentChangeEvent) {
 export function activate(context: vscode.ExtensionContext) {
   diagnostics = vscode.languages.createDiagnosticCollection("bumpscan");
   output = vscode.window.createOutputChannel("bumpscan");
+  statusItem = vscode.window.createStatusBarItem("bumpscan.status", vscode.StatusBarAlignment.Left, 50);
+  statusItem.name = "bumpscan";
+  statusItem.command = "bumpscan.checkAll";
 
   const code = [
     { scheme: "file", language: "typescript" },
@@ -459,6 +528,10 @@ export function activate(context: vscode.ExtensionContext) {
     ),
     vscode.commands.registerCommand("bumpscan.applyRenames", () => applyRenames()),
     vscode.commands.registerCommand("bumpscan.clear", () => clear()),
+    vscode.commands.registerCommand("bumpscan.showUses", (key: string) => showUses(key)),
+    vscode.languages.registerHoverProvider(code, hovers),
+    statusItem,
+    scansChanged.event(updateStatus),
     vscode.languages.registerCodeActionsProvider(code, quickFixes, {
       providedCodeActionKinds: [vscode.CodeActionKind.QuickFix],
     }),
