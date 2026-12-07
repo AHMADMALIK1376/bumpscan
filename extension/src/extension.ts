@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import * as vscode from "vscode";
@@ -9,10 +10,12 @@ import {
   toProblems,
   withoutBom,
   type Problem,
+  type ProjectScan,
   type ScanResult,
 } from "./report.js";
 import { closestProject, dependencyLenses, latestScan, type ScanState } from "./lenses.js";
 import { Cancelled, scanAll, scanOne, type RunOptions } from "./run.js";
+import { Scheduler } from "./schedule.js";
 
 let diagnostics: vscode.DiagnosticCollection;
 let output: vscode.OutputChannel;
@@ -37,18 +40,74 @@ function setScanState(cwd: string, state: ScanState | undefined) {
  * Checks every dependency and records the outcome for the lenses. A cancelled scan puts
  * back what was there before; a failed one keeps the old results visible under the error.
  */
-async function trackedScanAll(cwd: string, signal?: AbortSignal) {
-  const before = scans.get(cwd);
-  const previous = latestScan(before);
-  setScanState(cwd, { status: "running", previous });
+async function trackedScanAll(cwd: string, signal?: AbortSignal): Promise<ProjectScan> {
+  const previous = latestScan(scans.get(cwd));
+  const mine: ScanState = { status: "running", previous };
+  setScanState(cwd, mine);
+  // A newer run may have replaced this one by the time it ends; then it has nothing to say.
+  const stillMine = () => scans.get(cwd) === mine;
   try {
     const scan = await scanAll({ cwd, signal });
-    setScanState(cwd, { status: "done", scan });
+    if (stillMine()) setScanState(cwd, { status: "done", scan });
     return scan;
   } catch (error) {
-    if (error instanceof Cancelled) setScanState(cwd, previous ? { status: "done", scan: previous } : undefined);
-    else setScanState(cwd, { status: "failed", error: errorMessage(error), previous });
+    if (stillMine()) {
+      if (error instanceof Cancelled) setScanState(cwd, previous ? { status: "done", scan: previous } : undefined);
+      else setScanState(cwd, { status: "failed", error: errorMessage(error), previous });
+    }
     throw error;
+  }
+}
+
+/**
+ * At most one "every dependency" scan per project folder. A new one, started by hand or
+ * by a change on disk, cancels the one still running.
+ */
+const scheduler = new Scheduler<ProjectScan>((cwd, signal) => trackedScanAll(cwd, signal), {
+  delayMs: 2000,
+  // Background scans never pop up: the lens shows the failure, the details go here.
+  onError: (cwd, error) => output.appendLine(`  background check of ${cwd} failed: ${errorMessage(error)}`),
+});
+
+type AutoScan = "onSave" | "onOpenAndSave" | "off";
+
+function autoScan(): AutoScan {
+  return vscode.workspace.getConfiguration("bumpscan").get<AutoScan>("autoScan", "onSave");
+}
+
+/** The files whose change means the dependencies changed. */
+const DEPENDENCY_FILES = "**/{package.json,package-lock.json,npm-shrinkwrap.json,yarn.lock,pnpm-lock.yaml}";
+
+/**
+ * The project a changed file belongs to: one already scanned above it (a monorepo root),
+ * else the workspace folder when it is a project, else the file's own folder.
+ */
+function projectOfFile(uri: vscode.Uri): string | undefined {
+  if (uri.scheme !== "file" || uri.fsPath.split(/[\\/]/).includes("node_modules")) return undefined;
+  const folder = path.dirname(uri.fsPath);
+  const scanned = closestProject(folder, scans.keys());
+  if (scanned) return scanned;
+  const root = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+  if (root && closestProject(folder, [root]) && existsSync(path.join(root, "package.json"))) return root;
+  return existsSync(path.join(folder, "package.json")) ? folder : undefined;
+}
+
+function rescanLater(uri: vscode.Uri) {
+  if (autoScan() === "off") return;
+  const cwd = projectOfFile(uri);
+  if (!cwd) return;
+  if (!scheduler.isBusy(cwd)) output.appendLine(`bumpscan  (${path.basename(uri.fsPath)} changed, checking ${projectAt(cwd).label} again)`);
+  scheduler.request(cwd);
+}
+
+/** With autoScan set to onOpenAndSave, every workspace folder that is a project gets checked once. */
+function scanOnOpen() {
+  if (autoScan() !== "onOpenAndSave") return;
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    const cwd = folder.uri.fsPath;
+    if (!existsSync(path.join(cwd, "package.json")) || scans.has(cwd)) continue;
+    output.appendLine(`bumpscan  (checking ${folder.name} on open)`);
+    scheduler.request(cwd);
   }
 }
 
@@ -247,7 +306,7 @@ async function checkAll(resource?: vscode.Uri) {
 
   output.appendLine(`bumpscan  (every dependency in ${project.label})`);
   const scan = await withScan("bumpscan: checking every dependency…", (options) =>
-    trackedScanAll(project.cwd, options.signal),
+    scheduler.start(project.cwd, options.signal),
   );
   if (!scan) return;
 
@@ -408,10 +467,21 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.languages.registerCodeLensProvider({ scheme: "file", pattern: "**/package.json" }, packageJsonLenses),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("bumpscan")) scansChanged.fire();
+      if (event.affectsConfiguration("bumpscan.autoScan")) scanOnOpen();
     }),
   );
+
+  const watcher = vscode.workspace.createFileSystemWatcher(DEPENDENCY_FILES);
+  context.subscriptions.push(
+    watcher,
+    watcher.onDidChange(rescanLater),
+    watcher.onDidCreate(rescanLater),
+    { dispose: () => scheduler.dispose() },
+  );
+  scanOnOpen();
 }
 
 export function deactivate() {
+  scheduler.dispose();
   drawn.clear();
 }

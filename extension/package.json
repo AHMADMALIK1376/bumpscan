@@ -97,6 +97,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show above each dependency in package.json what upgrading it would do to your code."
+        },
+        "bumpscan.autoScan": {
+          "type": "string",
+          "default": "onSave",
+          "enum": [
+            "onSave",
+            "onOpenAndSave",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Check every dependency again when package.json or a lockfile changes.",
+            "Also check every dependency once when a project opens.",
+            "Only check when you ask."
+          ],
+          "description": "When bumpscan checks your dependencies by itself. Checks run in the background and never open popups."
         }
       }
     }
